@@ -4,8 +4,7 @@
  * Analyzes a microphone signal and toggles an output pin, if the main frequency is for a specified duration in a specified range.
  * For ATtiny85 with 1 MHz - CLOCK_SOURCE=6 must be defined for ATTinyCore
  *
- *  Copyright (C) 2014-2025  Armin Joachimsmeyer
- *  Email: armin.joachimsmeyer@gmail.com
+ *  Copyright (C) 2014-2026  Armin Joachimsmeyer
  *
  *  This file is part of Arduino-FrequencyDetector https://github.com/ArminJo/Arduino-FrequencyDetector.
  *
@@ -20,20 +19,21 @@
  *  See the GNU General Public License for more details.
  *
  *  You should have received a copy of the GNU General Public License
- *  along with this program. If not, see <http://www.gnu.org/licenses/gpl.html>.
+ *  along with this program. If not, see <https://www.gnu.org/licenses/gpl-3.0.html>.
  *
  *  It uses FrequencyDetector to recognize a whistle pitch which in turn operates a mains relay.
  *  By using different pitches it is possible to control multiple relays in a single room.
  *  If the pitch is lower than the specified frequency the feedback LED blinks slowly, if the pitch is higher it blinks fast.
- *  If the (low pass filtered) match from the FrequencyDetector library holds for MATCH_TOO_LONG_MILLIS (1.0 second) after switching output,
- *  the output switches again to go back to the former state.
+ *  After 1.2 seconds of consecutive detecting a valid pitch, the output is toggled.
+ *  LED feedback is suppressed during the first MIN_NO_DROPOUT_MILLIS_BEFORE_ANY_MATCH (400) ms of frequency detection, to avoid spurious high or low frequency feedback.
+ *  If the (low pass filtered) match from the FrequencyDetector library holds for MATCH_TOO_LONG_MILLIS (1.0 second) after toggling output,
+ *  the output toggles again to go back to the former state.
  *  This can be useful if a machine generated signal (e.g. from a vacuum cleaner) matches the range.
  *
  *  BUTTON OPERATION / RESET
- *  On button release, the relay state is toggled. If the press was in RELAY_DEAD_MILLIS (800) seconds after the last press, the relay is NOT toggled.
+ *  On button release, the relay state is toggled. If the press was in RELAY_DEAD_MILLIS (800) ms after the last press, the relay is NOT toggled.
  *  This relay dead time was introduced, to avoid relay switching while trying to perform a reset by double press, see below.
- *  A reset can be performed by power off/on or by pressing the button two times with each time shorter than RESET_ENTER_BUTTON_PUSH_MILLIS (0.12 seconds)
- *  within a RESET_WAIT_TIMEOUT_MILLIS (0.3 seconds) interval.
+ *  A reset can be performed by power off/on or by pressing the button two times within a RESET_WAIT_TIMEOUT_MILLIS (0.3 seconds) interval.
  *  A button press longer than BUTTON_PUSH_ENTER_PROGRAM_SIMPLE_MILLIS (1.5 seconds) will enter the programming mode, which is indicated by a LED blink.
  *
  *  INFO
@@ -44,7 +44,7 @@
  *      Range is from 0 to 10. Values of 4 or 5 are optimal.
  *
  *  TIMEOUT
- *  After a timeout of TIMEOUT_RELAY_ON_SIGNAL_MINUTES_(1 to 3) (2, 4 or 8 hours) the relay goes OFF for 1 second.
+ *  After a timeout of TIMEOUT_RELAY_ON_SIGNAL_MINUTES_(1 to 3) (2, 4 or 8 hours) the relay goes OFF for 1.5 seconds.
  *  In the next TIMEOUT_RELAY_SIGNAL_TO_OFF_MINUTES (3) minutes you must then press the button or whistle the pitch to cancel the timeout,
  *  otherwise the relay will switch OFF.
  *  Cancellation of timeout is acknowledged by the LED blinking 5 times for 1 second on and off.
@@ -61,22 +61,22 @@
  *  Press the button once for range 1, twice for range 2 etc. Each button press is echoed by the feedback LED.
  *  Inactivity for PROGRAM_MODE_SIMPLE_END_DETECT_MILLIS (1.5 seconds) ends the programming mode
  *  and the feedback LED echoes the number of button presses recognized.
- *  The required duration of signal match to toggle the relay is fixed at MATCH_MILLIS_NEEDED_DEFAULT (1.2 seconds).
+ *  The required duration of signal match to toggle the relay is fixed at OVERALL_MATCH_MILLIS_REQUIRED_DEFAULT (1.2 seconds).
  *
  *  ADVANCED PROGRAMMING
  *  After entering the advanced programming state, whistle the pitch you want to detect, then press the button again.
  *  While you press the button the pitch range is measured. i.e. the minimum and maximum of the pitch you are whistling is stored.
  *  No timeout here!
  *
- *  After button release, you may press the button again before the PROGRAM_MODE_ADVANCED_END_DETECT_MILLIS (3 seconds) timeout.
+ *  After button release, you may press the button again before the PROGRAM_MODE_TIMEOUT_MILLIS (5 seconds) timeout.
  *  The duration of this second press is taken as the required duration for the signal match to toggle the relay.
- *  Otherwise the  MATCH_MILLIS_NEEDED_DEFAULT (1.2 seconds) are taken.
- *  After timeout of PROGRAM_MODE_TIMEOUT_MILLIS (5 seconds) the advanced programming mode is ended
+ *  Otherwise the OVERALL_MATCH_MILLIS_REQUIRED_DEFAULT (1.2 seconds) are taken.
+ *  After timeout of PROGRAM_MODE_TIMEOUT_MILLIS the advanced programming mode is ended
  *  and the effective duration is echoed by the feedback LED.
  *
  *  Since the internal oscillator is not very stable, use gaps of 20/10 Hz in order to avoid overlapping of ranges of 2 different devices
  *  PREDEFINED RANGES
- 1.   1700 - 2050 Hz  -> 350 Hz A6-C6
+ 1.   1700 - 2050 Hz  -> 350 Hz A6-C7
  2.   1500 - 1680 Hz  -> 180 Hz FS6-GS6
  3.   1300 - 1480 Hz  -> 180 Hz E6-FS6
  4.   1150 - 1280 Hz  -> 130 Hz D6-DS6
@@ -84,7 +84,7 @@
  6.    900 -  990 Hz  ->  90 Hz A5-B5
 
  7.   1550 - 1900 Hz  -> 350 Hz G6-AS6
- 8.   1250 - 1530 Hz  -> 380 Hz DS6-G6
+ 8.   1250 - 1530 Hz  -> 280 Hz DS6-G6
  9.   1000 - 1230 Hz  -> 230 Hz C6-DS6
 
  10  dummy range, if chosen disable relay on timeout handling.
@@ -131,7 +131,6 @@
  */
 //#define USE_ATTINY85_20X_AMPLIFICATION
 //#define PRINT_RESULTS_TO_SERIAL_PLOTTER   // Enable this to print generated output to Arduino Serial Plotter (Ctrl-Shift-L)
-//#define MEASURE_TIMING // do not activate for ATTinies since there is no timing pin left
 //#define TRACE
 //#define DEBUG
 #if !defined(INFO)
@@ -293,8 +292,6 @@ uint16_t predefinedRangesEnd[] = { 2050, 1680, 1480, 1280, 1130, 990, 1900, 1530
 /*
  * Attiny85
  */
-#define BUTTON_PIN      PIN_PB3 // define for EasyButton below.
-
 #ifdef LEGACY_LAYOUT
 // for existing Whistle Switches
 #define ADC_CHANNEL     ADC_CHANNEL_DEFAULT // Channel ADC1 / PB2 defined in FrequencyDetector.h
@@ -342,10 +339,6 @@ uint16_t predefinedRangesEnd[] = { 2050, 1680, 1480, 1280, 1130, 990, 1900, 1530
 #include "ATtinySerialOut.hpp" // Available as Arduino library "ATtinySerialOut"
 #endif
 
-#if defined(MEASURE_TIMING)
-#define READ_SIGNAL_TIMING_OUTPUT_PIN LED_FEEDBACK
-#endif
-
 #endif // (__AVR_ATtiny85__)
 
 #if defined(__AVR_ATmega328P__) || defined(__AVR_ATmega328__)
@@ -374,13 +367,14 @@ uint16_t predefinedRangesEnd[] = { 2050, 1680, 1480, 1280, 1130, 990, 1900, 1530
 #define AVERAGE_LEVEL_DELTA_REQUIRED_FOR_OUTPUT 0x04 // to suppress noise for printing
 #endif
 
+//#define ADC_PRESCALE_VALUE_IS_NOT_CONSTANT // Enable ADC_PRESCALE_VALUE_IS_NOT_CONSTANT if you do not use the constant PRESCALE_VALUE_DEFAULT for parameter ADCPrescalerValue in the call of setFrequencyDetectorReadingValues() or setFrequencyDetectorReadingPrescaleValue()
 #include "FrequencyDetector.hpp" // include sources
 
 #define USE_BUTTON_1  // Enable code for button at INT1 (pin3 on 328P, PA3 on ATtiny167, PB3/PCINT3 for ATtinyX5)
 #include "EasyButtonAtInt01.hpp"
-void handleButtonPress(bool aButtonToggleState);
+void handleButtonPressForButton0(bool aButtonToggleState);
 void handleButtonRelease(bool aButtonToggleState, uint16_t aButtonPressDurationMillis);
-EasyButton ButtonAtPin3(&handleButtonPress, &handleButtonRelease); // Only one button enabled -> button is connected to INT1
+EasyButton ButtonAtPin3(&handleButtonPressForButton0, &handleButtonRelease); // Only one button enabled -> button is connected to INT1
 
 // plausibility for frequency in advanced programming mode
 #define MAX_ACCEPTABLE_DELTA_FREQ 100 // max delta Freq for frequency change between two consecutive measurement in advanced programming mode. Used to detect dropouts.
@@ -389,17 +383,16 @@ EasyButton ButtonAtPin3(&handleButtonPress, &handleButtonRelease); // Only one b
  * Timing
  */
 // Milliseconds (converted to number of readings) of required valid readings (FrequencyRaw > SIGNAL_MAX_ERROR_CODE) before any (lower, match, higher) match
-// to avoid short flashes at random signal input
-#define MIN_NO_DROPOUT_MILLIS_BEFORE_ANY_MATCH 400
-#define MATCH_MILLIS_NEEDED_DEFAULT (1200 - MIN_NO_DROPOUT_MILLIS_BEFORE_ANY_MATCH) // Milliseconds of frequency detector indicating successful match before relay toggle
+// to avoid short flashes at random signal input.
+#define MIN_NO_DROPOUT_MILLIS_BEFORE_ANY_MATCH  400 // Dead time implemented by the frequency detector library
+#define OVERALL_MATCH_MILLIS_REQUIRED_DEFAULT   1200
+#define MATCH_MILLIS_REQUIRED_DEFAULT (OVERALL_MATCH_MILLIS_REQUIRED_DEFAULT - MIN_NO_DROPOUT_MILLIS_BEFORE_ANY_MATCH) // 800 Milliseconds of frequency detector library indicating successful match before relay toggle
 #define MATCH_TOO_LONG_MILLIS        1000    // max milliseconds for match condition true after relay toggled, otherwise switch back to relay state before
 #define RELAY_DEAD_MILLIS           800     // min milliseconds between 2 changes of relay state -> to avoid to fast relay switching
-#define BUTTON_DEBOUNCE_MILLIS      40      // must be smaller than 65 since delay micros has its limitations at 64k!
 #if RELAY_DEAD_MILLIS >= MATCH_TOO_LONG_MILLIS
-#error MATCH_TOO_LONG_MILLIS must be grater than RELAY_DEAD_MILLIS, otherwise toggling back on long match is rejected
+#error MATCH_TOO_LONG_MILLIS must be greater than RELAY_DEAD_MILLIS, otherwise toggling back on long match is rejected
 #endif
 // Timeout for relay ON
-#define TIMEOUT_RELAY_ON_SIGNAL_MINUTES_MAX (1193 * 60) // -> 49.7 days
 // after this time, the relay is switched OFF and ON to signal timeout
 #define TIMEOUT_RELAY_ON_SIGNAL_2_HOURS      (2*60)   // 2 hours timeout
 #define TIMEOUT_RELAY_ON_SIGNAL_4_HOURS      (4*60)   // 4 hours timeout
@@ -421,20 +414,18 @@ TIMEOUT_RELAY_ON_SIGNAL_8_HOURS };
 /*
  * Timing for reset
  */
-#define RESET_ENTER_BUTTON_PUSH_MILLIS 120  // milliseconds for first push of double push to perform reset
 #define RESET_WAIT_TIMEOUT_MILLIS 300  // milliseconds to push and release button the second time in order to perform reset command
 /*
  * Timing for range programming
  */
 #define BUTTON_PUSH_ENTER_PROGRAM_SIMPLE_MILLIS 1500  // milliseconds to enter simple program mode
 #define BUTTON_PUSH_ENTER_PROGRAM_ADVANCED_MILLIS 4000  // milliseconds to enter advanced program mode
-#define PROGRAM_MODE_TIMEOUT_MILLIS 5000  // milliseconds to enter regular detect mode if in program mode and no button press happens
+#define PROGRAM_MODE_TIMEOUT_MILLIS 5000  // milliseconds to enter regular detect mode if in any program mode and no button press happens
 #define PROGRAM_MODE_SIMPLE_END_DETECT_MILLIS 1500  // milliseconds to enter regular detect mode if in simple program mode and a range has been chosen and no button press happens
-#define PROGRAM_MODE_ADVANCED_END_DETECT_MILLIS 3000  // milliseconds to enter regular detect mode if in advanced program mode and a range has been entered and no button press happens
 //
 
 struct EepromParameterStruct {
-    uint16_t MillisNeededForValidMatch; // ms required for accepting match
+    uint16_t MatchDurationRequiredBeforeAcceptanceMillis; // ms required for accepting match
     uint16_t FrequencyMin;
     uint16_t FrequencyMax;
     uint8_t RelayOnTimeoutIndex;
@@ -469,12 +460,16 @@ struct WhistleSwitchControlStruct {
     bool TimeoutSignaledOnce;  // to signal timeout reaching only once -> see TIMEOUT_RELAY_ON_SIGNAL_MINUTES
     uint8_t RelayOnTimeoutIndex; // index into sTimeoutRelayOnMinutesArray. 0 = disabled
     uint32_t RelayOnTimeoutMillis; // holds the current relay timeout in millis
+    volatile bool ToggleRelayRequested;
 
     uint8_t ButtonPressCounter;
 
-    int16_t MatchValidCount; // count for valid matches after last STATE_LED_OFF
-    int16_t MatchValidRequired; // valid matches detected required for accepting match, i.e. for toggling relay := MillisNeededForValidMatch/timeOfReading
-    uint16_t MillisNeededForValidMatch;
+    /*
+     * This timing is started after the MIN_NO_DROPOUT_MILLIS_BEFORE_ANY_MATCH (400 ms) dead time implemented by the frequency detector library
+     */
+    int16_t MatchCount; // Count for valid matches after last STATE_LED_OFF
+    int16_t MatchCountRequiredBeforeAcceptance; // Number of valid detector matches required for toggling relay := MatchDurationRequiredBeforeAcceptanceMillis/timeOfReading
+    uint16_t MatchDurationRequiredBeforeAcceptanceMillis; // Millis of valid detector matches from detector required for toggling relay
 
 } WhistleSwitchControl;
 
@@ -487,9 +482,6 @@ struct LedControlStruct {
 #if defined(INFO)
 uint16_t sLastAverageLevel = 0; // = 0 forces printSignalInfos() at first loop.
 #endif
-
-#define STR_HELPER(x) #x
-#define STR(x) STR_HELPER(x)
 
 /*******************************************************************************************
  * Function declaration section
@@ -543,28 +535,36 @@ void backToStateDetect() {
     LedControl.LedBlinkCount = 0;
 }
 
-void setMillisNeededForValidMatch(uint16_t aPeriodValidNeededMillis) {
-    WhistleSwitchControl.MillisNeededForValidMatch = aPeriodValidNeededMillis;
+void setMatchDurationRequiredBeforeAcceptanceMillis(uint16_t aMatchDurationRequiredBeforeAcceptanceMillis) {
+    WhistleSwitchControl.MatchDurationRequiredBeforeAcceptanceMillis = aMatchDurationRequiredBeforeAcceptanceMillis;
+    /*
+     * Compute number of matches corresponding to requested milliseconds
+     */
 #if defined(ADC_PRESCALE_VALUE_IS_NOT_CONSTANT)
-    WhistleSwitchControl.MatchValidRequired = aPeriodValidNeededMillis / FrequencyDetectorControl.PeriodOfOneReadSignalMillis;
+    int16_t tMatchCountRequiredBeforeAcceptance = aMatchDurationRequiredBeforeAcceptanceMillis / FrequencyDetectorControl.PeriodOfOneReadSignalMillis;
 #else
-    WhistleSwitchControl.MatchValidRequired = aPeriodValidNeededMillis
-            / (((MICROS_PER_SAMPLE * NUMBER_OF_SAMPLES_USED_FOR_FREQUENCY_DETECTION)
-                    + (CLOCKS_FOR_READ_SIGNAL_NO_LOOP / (F_CPU / 1000000))) / 1000);
+    int16_t tMatchCountRequiredBeforeAcceptance = aMatchDurationRequiredBeforeAcceptanceMillis
+            / (((MICROS_PER_BUFFER_READING) + (CLOCKS_FOR_READ_SIGNAL_NO_LOOP / (F_CPU / 1000000))) / 1000);
 #endif
+    if (tMatchCountRequiredBeforeAcceptance < 1) {
+        WhistleSwitchControl.MatchCountRequiredBeforeAcceptance = 1;
+    } else {
+        WhistleSwitchControl.MatchCountRequiredBeforeAcceptance = tMatchCountRequiredBeforeAcceptance;
+    }
 
 #if defined(TRACE)
-    Serial.print("MatchValidNeeded=");
-    Serial.print(WhistleSwitchControl.MatchValidRequired);
-    Serial.print(F(" MillisNeededForValidMatch="));
-    Serial.println(WhistleSwitchControl.MillisNeededForValidMatch);
+    Serial.print(F("MatchDurationRequiredBeforeAcceptanceMillis="));
+    Serial.print(WhistleSwitchControl.MatchDurationRequiredBeforeAcceptanceMillis);
+    Serial.print(" -> MatchCountRequiredBeforeAcceptance=");
+    Serial.println(WhistleSwitchControl.MatchCountRequiredBeforeAcceptance);
 #endif
 }
 
 void eepromWriteParameter() {
     sPersistentParameters.FrequencyMin = FrequencyDetectorControl.FrequencyMatchLow;
     sPersistentParameters.FrequencyMax = FrequencyDetectorControl.FrequencyMatchHigh;
-    sPersistentParameters.MillisNeededForValidMatch = WhistleSwitchControl.MillisNeededForValidMatch;
+    sPersistentParameters.MatchDurationRequiredBeforeAcceptanceMillis =
+            WhistleSwitchControl.MatchDurationRequiredBeforeAcceptanceMillis;
     sPersistentParameters.RelayOnTimeoutIndex = WhistleSwitchControl.RelayOnTimeoutIndex;
     eeprom_write_block((void*) &sPersistentParameters, &sPersistentParametersEEPROM, sizeof(EepromParameterStruct));
 
@@ -573,8 +573,8 @@ void eepromWriteParameter() {
     Serial.print(sPersistentParameters.FrequencyMin);
     Serial.print(F(" FrequencyMax="));
     Serial.print(sPersistentParameters.FrequencyMax);
-    Serial.print(F(" PeriodValidNeededMillis="));
-    Serial.print(sPersistentParameters.MillisNeededForValidMatch);
+    Serial.print(F(" MatchDurationRequiredBeforeAcceptanceMillis="));
+    Serial.print(sPersistentParameters.MatchDurationRequiredBeforeAcceptanceMillis);
     Serial.print(F(" RelayOnTimeoutIndex="));
     Serial.println(WhistleSwitchControl.RelayOnTimeoutIndex);
 #endif
@@ -586,12 +586,13 @@ void eepromReadParameter() {
     // read parameter structure except timeout
 #if defined(DEBUG)
     Serial.print(F("&sPersistentParametersEEPROMs="));
-    Serial.println((uint16_t) &sPersistentParametersEEPROM, HEX);
+    Serial.println((uintptr_t) &sPersistentParametersEEPROM, HEX);
 #endif
     eeprom_read_block((void*) &sPersistentParameters, &sPersistentParametersEEPROM, sizeof(EepromParameterStruct));
 
     // set variables
-    WhistleSwitchControl.MillisNeededForValidMatch = sPersistentParameters.MillisNeededForValidMatch;
+    WhistleSwitchControl.MatchDurationRequiredBeforeAcceptanceMillis =
+            sPersistentParameters.MatchDurationRequiredBeforeAcceptanceMillis;
     FrequencyDetectorControl.FrequencyMatchLow = sPersistentParameters.FrequencyMin;
     FrequencyDetectorControl.FrequencyMatchHigh = sPersistentParameters.FrequencyMax;
     WhistleSwitchControl.RelayOnTimeoutIndex = sPersistentParameters.RelayOnTimeoutIndex;
@@ -605,7 +606,7 @@ void eepromReadParameter() {
          */
         FrequencyDetectorControl.FrequencyMatchLow = predefinedRangesStart[1];
         FrequencyDetectorControl.FrequencyMatchHigh = predefinedRangesEnd[1];
-        WhistleSwitchControl.MillisNeededForValidMatch = MATCH_MILLIS_NEEDED_DEFAULT;
+        WhistleSwitchControl.MatchDurationRequiredBeforeAcceptanceMillis = MATCH_MILLIS_REQUIRED_DEFAULT;
         WhistleSwitchControl.RelayOnTimeoutIndex = TIMEOUT_RELAY_ON_INDEX_DEFAULT; // set to 8 hours
 #if defined(INFO)
         Serial.println(F("EEPROM values were wrong, store default values to EEPROM"));
@@ -613,7 +614,7 @@ void eepromReadParameter() {
         eepromWriteParameter();
     }
 
-    setMillisNeededForValidMatch(WhistleSwitchControl.MillisNeededForValidMatch);
+    setMatchDurationRequiredBeforeAcceptanceMillis(WhistleSwitchControl.MatchDurationRequiredBeforeAcceptanceMillis);
     WhistleSwitchControl.RelayOnTimeoutMillis = sTimeoutRelayOnMinutesArray[WhistleSwitchControl.RelayOnTimeoutIndex] * 60000L;
 }
 
@@ -655,7 +656,7 @@ void signalRangeIndexByLed() {
  * 900 - 999 -> 9x
  */
 void signalAverageLevelByLed() {
-    for (uint8_t i = 0; i < FrequencyDetectorControl.AverageLevel; i += 100) {
+    for (uint16_t i = 0; i < FrequencyDetectorControl.AverageLevel; i += 100) {
         digitalWriteFast(LED_FEEDBACK, HIGH);
         delay(TIMING_FREQUENCY_LOWER_MILLIS * 4);
         digitalWriteFast(LED_FEEDBACK, LOW);
@@ -710,7 +711,7 @@ void toggleRelay() {
             delay(1000);
         }
         // Reset state
-        WhistleSwitchControl.MatchValidCount = 0; // since we do a blocking wait above
+        WhistleSwitchControl.MatchCount = 0; // since we do a blocking wait above
         WhistleSwitchControl.TimeoutSignaledOnce = false;
         WhistleSwitchControl.MillisAtLastRelayChange = millis();
 
@@ -740,11 +741,11 @@ void toggleRelay() {
  */
 void processMatchState() {
     if (FrequencyDetectorControl.FrequencyMatchFiltered == FREQUENCY_MATCH_INVALID) {
-        WhistleSwitchControl.MatchValidCount = 0;
+        WhistleSwitchControl.MatchCount = 0;
     } else if (FrequencyDetectorControl.FrequencyMatchFiltered == FREQUENCY_MATCH_TOO_HIGH) {
         // HIGHER -> set blink frequency according to gap between real and maximum-match pitch
         int16_t tLedBlinkMillis = TIMING_FREQUENCY_HIGHER_MILLIS
-                - ((FrequencyDetectorControl.FrequencyFiltered - FrequencyDetectorControl.FrequencyMatchHigh) / 16);
+                - ((int16_t) (FrequencyDetectorControl.FrequencyFiltered - FrequencyDetectorControl.FrequencyMatchHigh) >> 4); // >> 4 gives smaller code
         if (tLedBlinkMillis < TIMING_FREQUENCY_HIGHER_MILLIS_MINIMUM) {
             tLedBlinkMillis = TIMING_FREQUENCY_HIGHER_MILLIS_MINIMUM;
         }
@@ -753,33 +754,33 @@ void processMatchState() {
         Serial.println(tLedBlinkMillis);
 #endif
         setFeedbackLedBlinkState(tLedBlinkMillis, -1);
-        WhistleSwitchControl.MatchValidCount--;
+        WhistleSwitchControl.MatchCount--;
     } else if (FrequencyDetectorControl.FrequencyMatchFiltered == FREQUENCY_MATCH_TOO_LOW) {
         // LOWER -> set blink frequency according to gap between real and minimal-match pitch
-        uint16_t tLedBlinkMillis = TIMING_FREQUENCY_LOWER_MILLIS
-                + ((FrequencyDetectorControl.FrequencyMatchLow - FrequencyDetectorControl.FrequencyFiltered) / 2);
+        int16_t tDeltaFrequency = FrequencyDetectorControl.FrequencyMatchLow - FrequencyDetectorControl.FrequencyFiltered;
+        uint16_t tLedBlinkMillis = TIMING_FREQUENCY_LOWER_MILLIS + (max(tDeltaFrequency, 0) / 2);
 #if defined(DEBUG) && (defined(__AVR_ATmega328P__) || defined(__AVR_ATmega328__))
         Serial.print(F("tLedBlinkMillis="));
         Serial.println(tLedBlinkMillis);
 #endif
         setFeedbackLedBlinkState(tLedBlinkMillis, -1);
-        WhistleSwitchControl.MatchValidCount--;
+        WhistleSwitchControl.MatchCount--;
     } else {
         /*
          * successful match here
          */
         LedControl.LedBlinkCount = 0;
-        WhistleSwitchControl.MatchValidCount++;
+        WhistleSwitchControl.MatchCount++;
         digitalWriteFast(LED_FEEDBACK, HIGH);
     }
 
     /*
      * housekeeping
      */
-    if (WhistleSwitchControl.MatchValidCount < 0) {
-        WhistleSwitchControl.MatchValidCount = 0;
+    if (WhistleSwitchControl.MatchCount < 0) {
+        WhistleSwitchControl.MatchCount = 0;
     }
-    if (WhistleSwitchControl.MatchValidCount >= WhistleSwitchControl.MatchValidRequired) {
+    if (WhistleSwitchControl.MatchCount >= WhistleSwitchControl.MatchCountRequiredBeforeAcceptance) {
         /*
          * valid match here  - "RelayJustToggled = true" is be set in toggleRelay()
          */
@@ -788,7 +789,7 @@ void processMatchState() {
             Serial.print(F("Frequency="));
             Serial.print(FrequencyDetectorControl.FrequencyRaw);
             Serial.print(F(" matched. Match count="));
-            Serial.println(WhistleSwitchControl.MatchValidCount);
+            Serial.println(WhistleSwitchControl.MatchCount);
 #endif
             toggleRelay();
             WhistleSwitchControl.sMatchTooLongDetected = false;
@@ -819,12 +820,8 @@ void printSignalInfos() {
     Serial.print(FrequencyDetectorControl.AverageLevel);
     Serial.print(F(" Delta="));
     Serial.print(FrequencyDetectorControl.SignalDelta);
-    Serial.print(F(" F="));
-    Serial.print(FrequencyDetectorControl.FrequencyRaw);
-    if (FrequencyDetectorControl.FrequencyRaw > SIGNAL_MAX_ERROR_CODE) {
-        Serial.print(F("Hz"));
-    }
-    Serial.println();
+    Serial.print(' ');
+    printFrequency(&Serial);
 }
 
 void printInfos() {
@@ -844,12 +841,11 @@ void printInfos() {
         sFrequencyFilteredPrinted = FrequencyDetectorControl.FrequencyFiltered;
         sFrequencyPrinted = FrequencyDetectorControl.FrequencyRaw;
         sMatchLowPassFilteredPrinted = FrequencyDetectorControl.MatchLowPassFiltered;
-        sTriggerLevelPrinted = FrequencyDetectorControl.AverageLevel;
-        sAverageLevelPrinted = FrequencyDetectorControl.TriggerLevel;
+        sTriggerLevelPrinted = FrequencyDetectorControl.TriggerLevel;
+        sAverageLevelPrinted = FrequencyDetectorControl.AverageLevel;
         sSignalDeltaPrinted = FrequencyDetectorControl.SignalDelta;
 
-#  if defined(TRACE)
-#    if defined(__AVR_ATtiny85__)
+#if defined(__AVR_ATtiny85__)
         writeString(F("FF="));
         writeUnsignedInt(FrequencyDetectorControl.FrequencyFiltered);
         writeString(F("Hz F="));
@@ -863,17 +859,9 @@ void printInfos() {
         writeString(F(" D="));
         writeUnsignedInt(FrequencyDetectorControl.SignalDelta);
         writeChar('\n');
-#    else
-        Serial.print(F("Filtered="));
-        Serial.print(FrequencyDetectorControl.FrequencyFiltered);
-        Serial.print(F("Hz "));
-        if (FrequencyDetectorControl.FrequencyRaw <= SIGNAL_MAX_ERROR_CODE) {
-            Serial.print(reinterpret_cast<const __FlashStringHelper *>(ErrorStrings[FrequencyDetectorControl.FrequencyRaw]));
-        } else {
-            Serial.print(F("F="));
-            Serial.print(FrequencyDetectorControl.FrequencyRaw);
-            Serial.print(F("Hz"));
-        }
+#else
+        printFrequency(&Serial);
+
         Serial.print(F(" MatchLP="));
         Serial.print(FrequencyDetectorControl.MatchLowPassFiltered);
         Serial.print(F(" TriggerLevel="));
@@ -883,14 +871,8 @@ void printInfos() {
         Serial.print(F(" Delta="));
         Serial.print(FrequencyDetectorControl.SignalDelta);
         Serial.println();
-#    endif // __AVR_ATtiny85__
-#  endif // TRACE
+#endif // __AVR_ATtiny85__
     }
-}
-
-// Example for placing code at init sections see: http://www.nongnu.org/avr-libc/user-manual/mem_sections.html
-void MyInit(void) __attribute__ ((naked)) __attribute__ ((section (".init8")));
-void MyInit(void) {
 }
 
 /*******************************************************************************************
@@ -987,8 +969,9 @@ void setup() {
     Serial.print(F("Currently available Stack[bytes]="));
     Serial.println(getCurrentAvailableStackSize());
 
-    Serial.print(F("Tone detection no dropout before display=" STR(MIN_NO_DROPOUT_MILLIS_BEFORE_ANY_MATCH) "ms, before relay="));
-    Serial.print(MATCH_MILLIS_NEEDED_DEFAULT + MIN_NO_DROPOUT_MILLIS_BEFORE_ANY_MATCH);
+    Serial.print(
+            F("Tone detection no dropout before feedback=" STR(MIN_NO_DROPOUT_MILLIS_BEFORE_ANY_MATCH) "ms, before relay toggle="));
+    Serial.print(OVERALL_MATCH_MILLIS_REQUIRED_DEFAULT);
     Serial.println(F("ms"));
 
     printFrequencyMatchValues(&Serial);
@@ -1006,7 +989,9 @@ void setup() {
             ; // wait for button to be released
         delay(500); // wait a half second for DC Level at button pin to stabilize
         readSignal(); // Read values for average
+#if defined(INFO)
         printSignalInfos();
+#endif
         signalAverageLevelByLed();
 
     } else {
@@ -1023,23 +1008,12 @@ void setup() {
     }
     delay(1000);
 
-//initPinChangeInterrupt
-#if defined(__AVR_ATtiny85__)
-//    GIFR = _BV(PCIF); // Must clear interrupt flag in order to avoid to call this ISR, when enabling interrupts below.
-//    GIMSK = _BV(PCIE); //INT0 disable, PCINT enable
-//    PCMSK = _BV(BUTTON_PIN);
-#else
-//    PCICR = _BV(PCIE2); //PCINT2 enable
-//    PCMSK2 = digitalPinToBitMask(BUTTON_PIN); // 0x20 - Pin 5 enable
-#endif
 #if defined(PRINT_RESULTS_TO_SERIAL_PLOTTER)
-    printLegendForArduinoPlotter(&Serial);
+    printResultLegendForArduinoPlotter(&Serial);
 #endif
 
     // initial state of whistle switch
     backToStateDetect();
-    //    ButtonAtPin3.ButtonStateHasJustChanged = false;
-    //    WhistleSwitchControl.TimeoutSignaledOnce = false;
 }
 
 /************************************************************************
@@ -1062,12 +1036,16 @@ void loop(void) {
 
     // maintain ButtonPressDurationMillis
     if (ButtonAtPin3.readButtonState()) {
-        ButtonAtPin3.ButtonPressDurationMillis = millis() - ButtonAtPin3.ButtonLastChangeMillis;
+        ButtonAtPin3.updateButtonPressDuration();
     }
 
     switch (WhistleSwitchControl.MainState) {
 
     case DETECT_FREQUENCY:
+        if (WhistleSwitchControl.ToggleRelayRequested) {
+            WhistleSwitchControl.ToggleRelayRequested = false;
+            toggleRelay();
+        }
         // Frequency processing only when button is inactive
         if (ButtonAtPin3.readButtonState()) {
             signalLongButtonPress(); // manage feedback during button press
@@ -1094,14 +1072,15 @@ void loop(void) {
          *     4 PROGRAM_ADVANCED_FREQUENCY_DURATION,
          *********************************************************************/
         // Check for programming timeout for all states
-        if (ButtonAtPin3.checkForForButtonNotPressedTime(PROGRAM_MODE_TIMEOUT_MILLIS)) {
+        if (ButtonAtPin3.checkForButtonNotPressedTime(PROGRAM_MODE_TIMEOUT_MILLIS)) {
 
             if (WhistleSwitchControl.MainState == PROGRAM_ADVANCED_FREQUENCY_DURATION) {
                 // write parameter for range to eeprom here since values are valid and programming ends here
                 eepromWriteParameter();
                 // echo duration
-                setFeedbackLedBlinkState(WhistleSwitchControl.MillisNeededForValidMatch, 1);
+                setFeedbackLedBlinkState(WhistleSwitchControl.MatchDurationRequiredBeforeAcceptanceMillis, 1);
             } else {
+                eepromReadParameter(); // restore old state
                 setFeedbackLedBlinkState(TIMING_FREQUENCY_LOWER_MILLIS, 1);
             }
             WhistleSwitchControl.MainState = PROGRAM_WAIT_FOR_FEEDBACK_END;
@@ -1170,25 +1149,19 @@ void detectFrequency() {
      * readSignal() needs 26,6 ms for one loop at attiny85 1 MHz
      * Remaining of loop needs 260 cycles, but with debug output at 115200Baud it needs 7500 cycles.
      */
-#if defined(MEASURE_TIMING)
-    digitalWriteFast(TIMING_OUTPUT_PIN, HIGH);
-#endif
-    uint16_t tFrequency = readSignal(); // needs 26.6 millis
-#if defined(MEASURE_TIMING)
-            digitalWriteFast(TIMING_OUTPUT_PIN, LOW);
-#endif
+    readSignal(); // needs 26.6 millis
 
     /*
      * plausibility check
      */
-    tFrequency = doEqualDistributionPlausi();
+    uint16_t tFrequency = doEqualDistributionPlausi();
 
 #if defined(PRINT_INPUT_SIGNAL_TO_PLOTTER)
     printInputSignalValuesForArduinoPlotter(&Serial);
 #endif
 
 #if defined(PRINT_RESULTS_TO_SERIAL_PLOTTER)
-    printDataForArduinoPlotter(&Serial);
+    printResultDataForArduinoPlotter(&Serial);
 #endif
 
 #if defined(TRACE)
@@ -1304,7 +1277,7 @@ void signalLongButtonPress() {
 
 void detectSimpleProgrammingStateTimeout() {
     if ((WhistleSwitchControl.ButtonPressCounter > 0)
-            && (ButtonAtPin3.checkForForButtonNotPressedTime(PROGRAM_MODE_SIMPLE_END_DETECT_MILLIS))) {
+            && (ButtonAtPin3.checkForButtonNotPressedTime(PROGRAM_MODE_SIMPLE_END_DETECT_MILLIS))) {
         /*
          * Programming timeout detected -> set new frequency or timeout
          * Index is always (ButtonPressCounter - 1)
@@ -1315,7 +1288,7 @@ void detectSimpleProgrammingStateTimeout() {
              */
             FrequencyDetectorControl.FrequencyMatchLow = predefinedRangesStart[WhistleSwitchControl.ButtonPressCounter - 1];
             FrequencyDetectorControl.FrequencyMatchHigh = predefinedRangesEnd[WhistleSwitchControl.ButtonPressCounter - 1];
-            setMillisNeededForValidMatch(MATCH_MILLIS_NEEDED_DEFAULT);
+            setMatchDurationRequiredBeforeAcceptanceMillis(MATCH_MILLIS_REQUIRED_DEFAULT); // 800
         } else {
             /*
              * Set/Reset "relay on" timeout
@@ -1354,7 +1327,7 @@ void detectSimpleProgrammingStateTimeout() {
  * Increment programming count
  * Runs in ISR context.
  */
-void handleButtonPress(bool __attribute__((unused)) aButtonToggleState) {
+void handleButtonPressForButton0(bool __attribute__((unused)) aButtonToggleState) {
     switch (WhistleSwitchControl.MainState) {
     case DETECT_FREQUENCY:
         if (ButtonAtPin3.checkForDoublePress(RESET_WAIT_TIMEOUT_MILLIS)) {
@@ -1411,8 +1384,10 @@ void handleButtonPress(bool __attribute__((unused)) aButtonToggleState) {
         // end of acquisition, prepare for getting duration
         digitalWriteFast(LED_FEEDBACK, LOW)
         ;
-        setMillisNeededForValidMatch(MATCH_MILLIS_NEEDED_DEFAULT);
-        WhistleSwitchControl.MainState = PROGRAM_ADVANCED_FREQUENCY_DURATION;
+        if (FrequencyDetectorControl.FrequencyMatchHigh != 0) {
+            setMatchDurationRequiredBeforeAcceptanceMillis(MATCH_MILLIS_REQUIRED_DEFAULT); // 800
+            WhistleSwitchControl.MainState = PROGRAM_ADVANCED_FREQUENCY_DURATION;
+        }
         break;
 
     case PROGRAM_ADVANCED_FREQUENCY_DURATION:
@@ -1437,7 +1412,7 @@ void handleButtonRelease(bool __attribute__((unused)) aButtonToggleState, uint16
          */
         if (aButtonPressDurationMillis > BUTTON_PUSH_ENTER_PROGRAM_ADVANCED_MILLIS) {
             WhistleSwitchControl.MainState = PROGRAM_ADVANCED_FREQUENCY_RANGE;
-            FrequencyDetectorControl.FrequencyMatchLow = 1000;
+            FrequencyDetectorControl.FrequencyMatchLow = UINT16_MAX;
             FrequencyDetectorControl.FrequencyMatchHigh = 0;
             WhistleSwitchControl.ButtonPressCounter = 0;
 
@@ -1449,12 +1424,15 @@ void handleButtonRelease(bool __attribute__((unused)) aButtonToggleState, uint16
             // Toggle relay
             WhistleSwitchControl.MainState = DETECT_FREQUENCY;
             WhistleSwitchControl.RelayJustToggled = false;
-            toggleRelay();
+            WhistleSwitchControl.ToggleRelayRequested = true;
         }
         break;
 
     case PROGRAM_ADVANCED_FREQUENCY_DURATION:
-        setMillisNeededForValidMatch(aButtonPressDurationMillis);
+        // Subtract dead time of library and avoid underflow for short presses. 0 results in 1 required match.
+        setMatchDurationRequiredBeforeAcceptanceMillis(
+                (aButtonPressDurationMillis > MIN_NO_DROPOUT_MILLIS_BEFORE_ANY_MATCH) ?
+                        aButtonPressDurationMillis - MIN_NO_DROPOUT_MILLIS_BEFORE_ANY_MATCH : 0);
 #if defined(INFO) && (defined(__AVR_ATmega328P__) || defined(__AVR_ATmega328__))
         Serial.print(F("Duration="));
         Serial.print(aButtonPressDurationMillis);
@@ -1468,7 +1446,7 @@ void handleButtonRelease(bool __attribute__((unused)) aButtonToggleState, uint16
         ;
 
         // echo duration
-        setFeedbackLedBlinkState(WhistleSwitchControl.MillisNeededForValidMatch, 1);
+        setFeedbackLedBlinkState(aButtonPressDurationMillis, 1);
         // forces delay until led on
         LedControl.MillisAtLastLEDChange = millis();
         WhistleSwitchControl.MainState = PROGRAM_WAIT_FOR_FEEDBACK_END;

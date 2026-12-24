@@ -2,8 +2,9 @@
 
 # [Frequency Detector](https://github.com/ArminJo/Arduino-FrequencyDetector) Library for Arduino and ATtinys
 
-Detects frequency **from 38 Hz to 9612 Hz** and works even on an ATTiny85 with 1 MHz up to 4806 Hz.<br/>
-The input signal can be plotted to the Arduino Serial Plotter resulting in a **simple Oscilloscope** to test the internal signal.<br/>
+Detects the main frequency of an analog signal **from 75 Hz to 9612 Hz**.<br/>
+It even works on an ATtiny85 running at 1 MHz, there from 150 Hz to 2403 Hz.<br/>
+The input signal can be plotted to the Arduino Serial Plotter, resulting in a **simple oscilloscope** to check the signal.<br/>
 Only tested on ATtiny85 and ATmega328P.
 
 [![Badge License: GPLv3](https://img.shields.io/badge/License-GPLv3-brightgreen.svg)](https://www.gnu.org/licenses/gpl-3.0)
@@ -33,165 +34,284 @@ Available as [Arduino library "Arduino-FrequencyDetector"](https://www.arduinoli
 
 <br/>
 
-YouTube video of whistle switch example in action.
+YouTube video of the WhistleSwitch example in action.
 
 [![Demonstration of 3 whistle switches in one room](https://i.ytimg.com/vi/_e2mElB8zJs/hqdefault.jpg)](https://www.youtube.com/watch?v=_e2mElB8zJs)
 
 <br/>
 
-# Internal operation
-This library analyzes a (microphone) signal and outputs the detected frequency. It simply counts zero crossings and **it does not use FFT**.
-The ADC sample data is **not** stored in RAM, only the period lengths (between triggers) are stored in the `PeriodLength[]` array,
-which is a byte array and has the size of `NUMBER_OF_SAMPLES / 8`.<br/>
-It is like in the [Arduino Simple Audio Frequency Meter](https://www.arduino.cc/en/Tutorial/SimpleAudioFrequencyMeter) but includes additional noise check.<br/>
-The **timer 0 interrupt**, which counts the milliseconds, **is disabled during reading** and enabled afterwards!
-The value of millis() is adjusted after reading.<br/>
-The alternative to disabling the interrupt is getting partially invalid results!
-
-There are 3 detection ranges available:
-- `FREQUENCY_RANGE_HIGH` -> 13 &micro;s/sample -> **300 to 9612** Hz with 1024 samples and **600 to 9612** Hz with 512 samples.
-- `FREQUENCY_RANGE_DEFAULT` -> 52 &micro;s/sample -> **75 to 2403 Hz with 1024 samples** and **150 to 2403** Hz with 512 samples.
-- `FREQUENCY_RANGE_LOW` -> 104 &micro;s/sample -> **38 to 1202** Hz with 1024 samples and **75 to 1202** Hz with 512 samples.
-
-### `readSignal()` is the ADC read routine, which reads 1024 samples (512 for ATtinies) and computes the following values:
-  1. Frequency of signal `uint16_t FrequencyRaw`
-  2. Amplitude = (MaxValue - MinValue) `uint16_t SignalDelta`
-  3. Average = (SumOfSampleValues / NumberOfSamples) `uint16_t AverageLevel`
-  4. The length of each period (between 2 trigger conditions) in the `PeriodLength[]` array.
-
-### `doEqualDistributionPlausi()` checks if the signal in the `PeriodLength[]` array is valid / not noisy.
-It checks if at maximum 1/8 of the periods are greater than 1.5 or less than 0.75 of the average period.
-If not, the value of `FrequencyRaw` is overwritten with the error code `SIGNAL_DISTRIBUTION_PLAUSI_FAILED`.
-
-### `computeDirectAndFilteredMatch()` waits for n matches within a given frequency range (FrequencyMatchLow - FrequencyMatchHigh)
-and also low pass filters the result for smooth transitions between the 3 match states (lower, match, greater). It computes the following values:
-  1. Low pass filtered frequency of signal `uint16_t FrequencyFiltered;`
-  2. Match result `MatchStateEnum FrequencyMatchDirect;`
-  3. Low pass filtered match result `MatchStateEnum FrequencyMatchFiltered`
+# Table of content
+- [Usage](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#usage)
+- [Frequency ranges](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#frequency-ranges)
+- [Internal operation](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#internal-operation)
+- [Error codes](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#error-codes)
+- [Compile options / macros for this library](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#compile-options--macros-for-this-library)
+- [Using ATtinies](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#using-attinies)
+- [SimpleFrequencyDetector example](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#simplefrequencydetector-example)
+- [WhistleSwitch example](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#whistleswitch-example)
+- [Schematics](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#schematics)
+- [Revision History](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#revision-history)
 
 <br/>
 
-# Convenience functions
-There are a lot of extra functions available to make using this library easier.
-- Functions to set parameters.
-- Functions for printing the internal data
-- Functions for printing data for the Arduino Plotter from Arduino 1.8.19.
+# Usage
+Connect the signal, e.g. of a MAX9814 microphone module, to pin A1 as shown in the [schematics](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#schematics).
+
+```c++
+#include <Arduino.h>
+
+//#define FREQUENCY_RANGE_LOW  // Enable it for frequencies below 500 Hz
+//#define FREQUENCY_RANGE_HIGH // Enable it for frequencies above 2000 Hz
+#include "FrequencyDetector.hpp"
+
+void setup() {
+    Serial.begin(115200);
+    // Use channel A1 and the internal 1.1 volt reference
+    setFrequencyDetectorReadingValues(ADC_CHANNEL_DEFAULT, INTERNAL, PRESCALE_VALUE_DEFAULT, RAW_VOLTAGE_MIN_DELTA_DEFAULT);
+    setFrequencyDropoutDefaults();
+    setFrequencyDetectorMatchValues(1400, 1700); // Range for match in Hz
+}
+
+void loop() {
+    readSignal(); // Blocks for 53 ms on an Uno
+    uint16_t tFrequency = doEqualDistributionPlausi();
+    computeDirectAndFilteredMatch(tFrequency);
+
+    if (tFrequency > SIGNAL_MAX_ERROR_CODE) {
+        Serial.print(tFrequency);
+        Serial.println(F(" Hz"));
+    }
+    if (FrequencyDetectorControl.FrequencyMatchFiltered == FREQUENCY_MATCH) {
+        Serial.println(F("Match"));
+    }
+}
+```
+
+There are additional [functions](https://github.com/ArminJo/Arduino-FrequencyDetector/blob/master/src/FrequencyDetector.h#L311) to set parameters, to print internal data and to print data for the Serial Plotter of Arduino 1.8.19.
+
+<br/>
+
+# Frequency ranges
+The range is selected by a macro, which must be defined **before** the line `#include "FrequencyDetector.hpp"`.
+
+| Macro | Time per sample | 1024 samples<br/>(e.g. Uno) | 512 samples<br/>(ATtiny) |
+|-|-:|-:|-:|
+| `FREQUENCY_RANGE_LOW` | 104 &micro;s | 75 to 1202 Hz | 150 to 1202 Hz |
+| `FREQUENCY_RANGE_DEFAULT` | 52 &micro;s | **150 to 2403 Hz** | **300 to 2403 Hz** |
+| `FREQUENCY_RANGE_HIGH` | 13 &micro;s | 600 to 9612 Hz | 1200 to 9612 Hz |
+
+- `FREQUENCY_RANGE_DEFAULT` is used if no macro is defined.
+- `FREQUENCY_RANGE_HIGH` is not available at 1 MHz CPU clock, because the CPU is too slow to process a sample in time.
+- The CPU clock must be 16, 8 or 1 MHz.
+
+<br/>
+
+# Internal operation
+This library analyzes a (microphone) signal and outputs the detected frequency. It simply counts zero crossings and **does not use FFT**.<br/>
+It works like the [Arduino Simple Audio Frequency Meter](https://www.arduino.cc/en/Tutorial/SimpleAudioFrequencyMeter), but includes an additional noise check.
+
+The ADC sample data is **not** stored in RAM. Only the period lengths (between 2 triggers) are stored in the `PeriodLength[]` array,
+which is a byte array with a size of `NUMBER_OF_SAMPLES_USED_FOR_FREQUENCY_DETECTION / 8`, i.e. 128 or 64 bytes.
+
+The **timer 0 interrupt**, which counts the milliseconds, **is disabled during reading**, otherwise the results would be partially invalid.
+The value of `millis()` is adjusted after reading, which may introduce an error of up to 1.5 %.
+
+All results are stored in the structure `FrequencyDetectorControl`. They are computed by 3 functions, which must be called in this order:
+
+### 1. readSignal()
+Reads 1024 samples (512 for ATtinies) and computes:
+
+| Value | Content |
+|-|-|
+| `FrequencyRaw` | Frequency of the signal in Hz or an [error code](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#error-codes). This is also the return value. |
+| `SignalDelta` | Amplitude, i.e. maximum - minimum of all samples |
+| `AverageLevel` | Average of all samples |
+| `PeriodLength[]` | Length of each period in number of samples |
+
+### 2. doEqualDistributionPlausi()
+Checks if the signal is valid / not noisy.
+At most 1/8 of the periods may be longer than 1.5 times or shorter than 0.75 times the average period.
+Otherwise, `FrequencyRaw` is overwritten with the error code `SIGNAL_DISTRIBUTION_PLAUSI_FAILED`.
+
+### 3. computeDirectAndFilteredMatch()
+Checks if the frequency is between `FrequencyMatchLow` and `FrequencyMatchHigh`.
+It ignores short dropouts and low pass filters the result to get smooth transitions between the 3 match states too low, match and too high. It computes:
+
+| Value | Content |
+|-|-|
+| `FrequencyMatchDirect` | Match state of the last reading |
+| `FrequencyMatchFiltered` | Low pass filtered match state |
+| `FrequencyFiltered` | Low pass filtered frequency in Hz |
+
+The match state is one of `FREQUENCY_MATCH_INVALID`, `FREQUENCY_MATCH_TOO_LOW`, `FREQUENCY_MATCH` or `FREQUENCY_MATCH_TOO_HIGH`.
+
+<br/>
+
+# Error codes
+Values of `FrequencyRaw` up to `SIGNAL_MAX_ERROR_CODE` (4) are error codes. The corresponding text is available in the array `ErrorStrings[]`.
+
+| Value | Name | Reason |
+|-:|-|-|
+| 0 | `SIGNAL_NO_TRIGGER` | No complete period detected |
+| 1 | `SIGNAL_STRENGTH_LOW` | Amplitude is below `RawVoltageMinDelta` |
+| 2 | `SIGNAL_FREQUENCY_TOO_LOW` | Less than 8 periods detected |
+| 3 | `SIGNAL_FREQUENCY_TOO_HIGH` | Less than 8 samples per period |
+| 4 | `SIGNAL_DISTRIBUTION_PLAUSI_FAILED` | Period lengths are too different, e.g. for noise |
 
 <br/>
 
 # Compile options / macros for this library
 To customize the library to different requirements, there are some compile options / macros available.<br/>
-These macros must be defined in your program **before** the line `#include "FrequencyDetector.hpp"` to take effect.<br/>
-Modify them by enabling / disabling them, or change the values if applicable.
+These macros must be defined in your program **before** the line `#include "FrequencyDetector.hpp"` to take effect.
 
 | Name | Default value | Description |
 |-|-:|-|
-| `PRINT_INPUT_SIGNAL_TO_PLOTTER` | disabled | Signal input data is stored and can be printed together with trigger levels using `printInputSignalValuesForArduinoPlotter()` like in the *SimpleFrequencyDetector* example to implement a simple digital oscilloscope using the Arduino 1.8.19 Serial Plotter. |
-| `ADC_PRESCALE_VALUE_IS_NOT_CONSTANT` | disabled | Enable if you do not use the constant `PRESCALE_VALUE_DEFAULT` for parameter ADCPrescalerValue in the call of `setFrequencyDetectorReadingValues()` or `setFrequencyDetectorReadingPrescaleValue()`. |
-
-### Arduino Plotter output of SimpleFrequencyDetector example with PRINT_INPUT_SIGNAL_TO_PLOTTER enabled
-![Arduino Plotter output of SimpleFrequencyDetector example with `PRINT_INPUT_SIGNAL_TO_PLOTTER` enabled](https://github.com/ArminJo/Arduino-FrequencyDetector/blob/master/extras/SimpleFrequencyDetectorPlotterOutput.png)
-
-### Arduino Plotter output of SimpleFrequencyDetector example with PRINT_RESULTS_TO_SERIAL_PLOTTER enabled
-Above you see the `FrequencyRaw` I whistled with all the dropouts and the `FrequencyFiltered` without dropouts but with a slight delay if the `FrequencyRaw` changes.<br/>
-The WhistleSwitch example uses the `FrequencyMatchFiltered` value, to decide if a match happens. The value for a valid match is **200**. At 80 and 140 you see 2 short and at 300 you see a long valid match.
-
-![Arduino Plotter output of whistle switch in action](https://github.com/ArminJo/Arduino-FrequencyDetector/blob/master/extras/WhistleSwitchPlotterOutput.png)
+| `FREQUENCY_RANGE_LOW`<br/>`FREQUENCY_RANGE_HIGH` | disabled | Selects another [frequency range](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#frequency-ranges). |
+| `PRINT_INPUT_SIGNAL_TO_PLOTTER` | disabled | Stores up to 512 samples of the input signal, which can then be printed together with the trigger levels by `printInputSignalValuesForArduinoPlotter()`. Requires up to 1 kByte RAM. |
+| `ADC_PRESCALE_VALUE_IS_NOT_CONSTANT` | disabled | Must be enabled if you do not use the constant `PRESCALE_VALUE_DEFAULT` as parameter for `setFrequencyDetectorReadingValues()` or `setFrequencyDetectorReadingPrescaleValue()`. |
+| `MEASURE_READ_SIGNAL_TIMING` | disabled | Only for development. Outputs the timing of `readSignal()` at pin 12 (pin 1 for ATtinies). Requires the external library `digitalWriteFast`. |
 
 <br/>
 
-# Dependencies
-The [ATtinySerialOut library](https://github.com/ArminJo/ATtinySerialOut) is required for [print functions](src/FrequencyDetector.h#L312) on ATtinies.
+# Using ATtinies
+The [ATtinySerialOut library](https://github.com/ArminJo/ATtinySerialOut) is required for the [print functions](https://github.com/ArminJo/Arduino-FrequencyDetector/blob/master/src/FrequencyDetector.h#L325) on ATtinies.<br/>
+If you print something, you must include it in your program:
+
+```c++
+#include "ATtinySerialOut.hpp"
+#include "FrequencyDetector.hpp"
+```
+
+The library is tested with [ATTinyCore](https://github.com/SpenceKonde/ATTinyCore). This core also supports Digispark boards.
 
 <br/>
 
 # SimpleFrequencyDetector example
-This example reads analog signal e.g. from MAX9814 Module at A1 and computes the frequency.
-If frequency is in the range of 1400 to 1700 Hz, the Arduino built in LED will light up.
-It prints the detected frequency as well as plausibility errors.
-For frequency below 500 Hz it might be good to change `FREQUENCY_RANGE_DEFAULT` to `FREQUENCY_RANGE_LOW`.
+[This example](https://github.com/ArminJo/Arduino-FrequencyDetector/tree/master/examples/SimpleFrequencyDetector) reads an analog signal, e.g. from a MAX9814 module, at pin A1 and prints the detected frequency or the error.
+If the frequency is in the range of 1400 to 1700 Hz, the built in LED lights up.<br/>
+It does not run on ATtinies, because they do not have enough pins for the status LEDs.
 
-By enabling `PRINT_INPUT_SIGNAL_TO_PLOTTER` you can convert the example to a simple DSO.<br/>
-By enabling `PRINT_RESULTS_TO_SERIAL_PLOTTER` you can watch the [generated output](https://github.com/ArminJo/Arduino-FrequencyDetector#arduino-plotter-output-of-whistleswitch-in-action) of the library.<br/>
-For both. the output must be displayed in the Arduino Plotter of Arduino 1.8.19.
+| Pin | LED function |
+|-:|-|
+| 5 | No trigger |
+| 6 | Signal strength too low |
+| 7 | Frequency too low or too high |
+| 8 | Plausibility check failed |
+| 13 | Frequency matches |
 
-SimpleFrequencyDetector on breadboard with MAX9814 Module
-![SimpleFrequencyDetector on breadboard with MAX9814 Module](https://github.com/ArminJo/Arduino-FrequencyDetector/blob/master/extras/SimpleFrequencyDetector_MAX9814.jpg)
-YouTube Demonstration of SimpleFrequencyDetector with MAX9812 Module
+SimpleFrequencyDetector on breadboard with MAX9814 module
+
+![SimpleFrequencyDetector on breadboard with MAX9814 module](https://github.com/ArminJo/Arduino-FrequencyDetector/blob/master/extras/SimpleFrequencyDetector_MAX9814.jpg)
+
+YouTube demonstration of SimpleFrequencyDetector with MAX9812 module
 
 [![Demonstration of SimpleFrequencyDetector](https://img.youtube.com/vi/tsxfSx0iY5s/0.jpg)](https://www.youtube.com/watch?v=tsxfSx0iY5s)
+
+## Plotter output
+The example can print data for the Serial Plotter of **Arduino 1.8.19**. Enable only one of the following macros.
+
+### PRINT_INPUT_SIGNAL_TO_PLOTTER
+Shows the input signal and the trigger levels. This converts the example to a simple digital oscilloscope.
+
+![Arduino Plotter output of SimpleFrequencyDetector example with PRINT_INPUT_SIGNAL_TO_PLOTTER enabled](https://github.com/ArminJo/Arduino-FrequencyDetector/blob/master/extras/SimpleFrequencyDetectorPlotterOutput.png)
+
+### PRINT_RESULTS_TO_SERIAL_PLOTTER
+Shows the computed results. This macro is also available for the WhistleSwitch example.
+
+![Arduino Plotter output of whistle switch in action](https://github.com/ArminJo/Arduino-FrequencyDetector/blob/master/extras/WhistleSwitchPlotterOutput.png)
+
+- `FrequencyRaw` is the whistled frequency with all its dropouts.
+- `FrequencyFiltered` has no dropouts, but follows changes of `FrequencyRaw` with a slight delay.
+- `FrequencyMatchFiltered` is used by the WhistleSwitch example to decide if a match happens. It is multiplied by 100, so the value for a valid match is **200**.
+At 80 and 140 you see 2 short matches and at 300 you see a long one.
 
 <br/>
 
 # WhistleSwitch example
-The WhistleSwitch example analyzes a microphone signal (I'm using a MAX9814 module from Adafruit) and **toggles an output pin**, when the main **frequency is within a specified range for a specified time**.
-It works as a frequency detector for a whistle pitch that drives a power relay. By using different pitches, it is possible to control multiple relays in a single room.<br/>
-If the pitch is lower than the specified frequency, the feedback LED flashes slowly, if the pitch is higher it flashes fast.<br/>
-If the (low pass filtered) match from the FrequencyDetector library holds for `MATCH_TO_LONG_MILLIS` (1 second) after switching the output,
-the output switches again, to return to the previous state.
-This can be useful if a machine-generated signal (e.g. from a vacuum cleaner) matches the range.<br/>
-**This example is mainly created to run on an ATtiny85 at 1 MHz, but will work also on a plain Arduino.**
+[This example](https://github.com/ArminJo/Arduino-FrequencyDetector/tree/master/examples/WhistleSwitch) analyzes a microphone signal and **toggles a relay**, if the main **frequency is within a specified range for a specified time**.
+By using different pitches, it is possible to control multiple relays in a single room.<br/>
+**It is mainly created to run on an ATtiny85 at 1 MHz, but it also works on an ATmega328P, e.g. an Uno or Nano.**
+
+| Function | ATtiny85 | Uno / Nano |
+|-|-:|-:|
+| Signal input | PB4 | A1 |
+| Button | PB3 (to 5 V) | 3 (to ground) |
+| Relay | PB0 | 11 |
+| Feedback LED | PB1 | 13 |
+| Serial output, 115200 baud | PB2 | 1 |
+
+## Operation
+- Whistle for 1.2 seconds in the selected pitch range to toggle the relay.
+- The feedback LED is on while the pitch matches. It flashes slowly if the pitch is too low and fast if it is too high.
+- If the match holds for `MATCH_TOO_LONG_MILLIS` (1 second) after toggling, the relay returns to its previous state.
+This is useful if a machine-generated signal, e.g. from a vacuum cleaner, matches the range.
+- A short press of the button also toggles the relay.
+- Pressing the button twice within `RESET_WAIT_TIMEOUT_MILLIS` (0.3 seconds) performs a reset, like switching power off and on.
+
+After power up or reset, the feedback LED first flashes the number of the selected range.
+10 flashes indicate an individual range, set by advanced programming.
+Then the timeout is signaled by short pulses: none for no timeout, 1 for 2 hours, 2 for 4 hours and 3 for 8 hours.
+
+If the button is pressed during power up, the feedback LED signals the average ADC level instead. Around 5 flashes are optimal.
+
+## Predefined ranges
+Range 7 to 9 are wider than range 1 to 6 and overlap with them. The dummy ranges 10 to 13 set the [timeout](https://github.com/ArminJo/Arduino-FrequencyDetector?tab=readme-ov-file#timeout).
+
+| Range | Frequency | Width | Approximate notes |
+|-:|-:|-:|-|
+| 1 | 1700 - 2050 Hz | 350 Hz | A6 - C7 |
+| 2 | 1500 - 1680 Hz | 180 Hz | F#6 - G#6 |
+| 3 | 1300 - 1480 Hz | 180 Hz | E6 - F#6 |
+| 4 | 1150 - 1280 Hz | 130 Hz | D6 - D#6 |
+| 5 | 1000 - 1130 Hz | 130 Hz | C6 - C#6 |
+| 6 | 900 - 990 Hz | 90 Hz | A5 - B5 |
+| | | | |
+| 7 | 1550 - 1900 Hz | 350 Hz | G6 - A#6 |
+| 8 | 1250 - 1530 Hz | 280 Hz | D#6 - G6 |
+| 9 | 1000 - 1230 Hz | 230 Hz | C6 - D#6 |
+| | | | |
+| 10 | No timeout | | |
+| 11 | Timeout 2 hours | | |
+| 12 | Timeout 4 hours | | |
+| 13 | Timeout 8 hours | | |
+
+## Selecting the range
+All settings are stored in EEPROM. Press the button until the feedback LED signals the desired programming mode, then release it.
+
+| Press duration | Feedback | Mode |
+|-:|-|-|
+| 1.5 seconds | 1 flash | Simple programming |
+| 4 seconds | 2 flashes | Advanced programming |
+
+If you do nothing for `PROGRAM_MODE_TIMEOUT_MILLIS` (5 seconds), the programming mode is ended.
+
+### Simple programming mode
+1. Press the button once for range 1, twice for range 2 etc. Each press is echoed by the feedback LED.
+2. Wait for `PROGRAM_MODE_SIMPLE_END_DETECT_MILLIS` (1.5 seconds). The feedback LED then echoes the number of recognized presses.
+
+The duration required to toggle the relay is set to `OVERALL_MATCH_MILLIS_REQUIRED_DEFAULT` (1.2 seconds).
+
+### Advanced programming mode
+1. Whistle the pitch you want to detect.
+2. Press the button while whistling. The minimum and maximum pitch is measured as long as you press the button.
+If no pitch was detected, you can press the button again.
+3. Optionally press the button a second time within 5 seconds. The duration of this press is taken as the duration required to toggle the relay.
+It must be longer than 0.4 seconds. Without this second press, 1.2 seconds are taken.
+
+At the end, the feedback LED flashes once.
+
+## Timeout
+If the relay is on for the selected timeout, which is 8 hours by default, it goes off for 1.5 seconds to signal the timeout.<br/>
+Press the button or whistle the pitch in the next `TIMEOUT_RELAY_SIGNAL_TO_OFF_MINUTES` (3) minutes to restart the timeout. This is acknowledged by 5 slow flashes of the feedback LED.
+Otherwise, the relay is switched off.
 
 <br/>
 
-## PREDEFINED RANGES
-After power up or reset, the feedback LED echoes the range number. Range number 10 indicates an individual range, programmed by advanced selecting.
-The timeout state is signaled by short LED pulses after the range number feedback (no short pulse -> no timeout enabled).
+# Schematics
+External components for FrequencyDetector / WhistleSwitch.
 
-the following pitch ranges are predefined for easy selection:
-1.   1700 - 2050 Hz  -> 350 Hz A6-C6
-2.   1500 - 1680 Hz  -> 180 Hz FS6-GS6
-3.   1300 - 1480 Hz  -> 180 Hz E6-FS6
-4.   1150 - 1280 Hz  -> 130 Hz D6-DS6
-5.   1000 - 1130 Hz  -> 130 Hz C6-CS6
-6.    900 -  990 Hz  ->  90 Hz A5-B5
-
-7.   1550 - 1900 Hz  -> 350 Hz G6-AS6
-8.   1250 - 1530 Hz  -> 380 Hz DS6-G6
-9.   1000 - 1230 Hz  -> 230 Hz C6-DS6
-
-10.  Dummy range, if chosen, disables "relay on" timeout handling.
-11.  Dummy range, if chosen, sets "relay on" timeout to 2 hours.
-12.  Dummy range, if chosen, sets "relay on" timeout to 4 hours.
-13.  Dummy range, if chosen, sets "relay on" timeout to 8 hours.
-
-## SELECTING the RANGE
-Selecting is started by a long press of the button.
-After `BUTTON_PUSH_ENTER_PROGRAM_SIMPLE_MILLIS` (1.5 seconds), the feedback LED flashes once for signaling simple programming mode.
-After `BUTTON_PUSH_ENTER_PROGRAM_ADVANCED_MILLIS` (4 seconds), the feedback LED flashes twice for signaling advanced programming mode.
-After releasing the button, the selected programming mode is entered.
-
-### SIMPLE PROGRAMMING MODE
-Press the button once for range 1, twice for range 2 etc. Each button press is echoed by the feedback LED.
-Waiting for `PROGRAM_MODE_SIMPLE_END_DETECT_MILLIS` (1.5 seconds) ends the programming mode
-and the feedback LED echoes the number of button presses recognized.
-The duration of signal match to toggle the relay is fixed at `MATCH_MILLIS_NEEDED_DEFAULT` (1.2 seconds).
-
-### ADVANCED PROGRAMMING MODE
-Whistle the pitch you want to detect, then press the button again.
-While you press the button, the pitch range is measured. i.e. the minimum and maximum of the pitch you are whistling is stored.
-
-If you press the button again before the `PROGRAM_MODE_ADVANCED_END_DETECT_MILLIS` (3 seconds) timeout
-the duration of this second press is taken as the required duration for the signal match to toggle the relay.
-Otherwise the `MATCH_MILLIS_NEEDED_DEFAULT` (1.2 seconds) are taken.
-After timeout of `PROGRAM_MODE_TIMEOUT_MILLIS` (5 seconds) the advanced programming mode is ended
-and the effective duration is echoed by the feedback LED.
-
-## TIMEOUT
-After a timeout of `TIMEOUT_RELAY_ON_SIGNAL_MINUTES`_(1 to 3) (2, 4 or 8 hours) the relay goes OFF for 1 second.
-In the next `TIMEOUT_RELAY_SIGNAL_TO_OFF_MINUTES` (3) minutes you must then press the button or whistle the pitch to cancel the timeout, otherwise the relay will switch OFF afterwards.
-Cancellation of timeout is acknowledged by the LED flashing 5 times for 1 second on and off. Timeout can be switched on by selecting the dummy ranges 11 to 13 and off by selecting the dummy range 10.
-The setting is stored in EEPROM. Default is `TIMEOUT_RELAY_ON_SIGNAL_MINUTES_3` (8 hours).
-
-## RESET
-A reset can be performed by power off/on or by pressing the button two times, each time shorter than `RESET_ENTER_BUTTON_PUSH_MILLIS` (0.12 seconds) within a `RESET_WAIT_TIMEOUT_MILLIS` (0.3 seconds) interval.
-
-<br/>
-
-# SCHEMATIC for external components of FrequencyDetector / WhistleSwitch
+### Discrete microphone amplifier with LM308
 ```
-Discrete microphone amplifier with LM308
-
          + 5V                             _____                   o--O PIN REF
          |                             o-|_____|--o               |
          _                             |   1M     |               _
@@ -213,9 +333,8 @@ Discrete microphone amplifier with LM308
                                       _|_
 ```
 
+### External circuit for 1x amplification on a Digispark board
 ```
-External circuit for 1x amplification configuration on a Digispark board.
-
          + CPU 5V                                    - * Schottky-diode
          o------------------------------------ o-----|<|--o-- USB 5V
          |                                     |    -     |
@@ -241,9 +360,8 @@ External circuit for 1x amplification configuration on a Digispark board.
         _|_                                   _|_
 ```
 
+### External circuit for 20x amplification on a Digispark board
 ```
-External circuit for 20x amplification configuration on a Digispark board.
-
          + CPU 5V                                    - * Schottky-diode
          o------------------------------------ o-----|<|--o-- USB 5V
          |                                     |    -     |
@@ -272,39 +390,52 @@ External circuit for 20x amplification configuration on a Digispark board.
   PB1 O-- Feedback LED
   PB0 O-- Relay
 ```
+
 <br/>
 
 # Revision History
+### Version 2.1.0
+- `readSignal()` now returns `SIGNAL_FREQUENCY_TOO_HIGH`. Before, wrong frequencies were returned for signals above the upper limit.
+- Corrected the documented lower frequency limits. They are twice as high as documented before, the detection itself has not changed.
+- `setFrequencyDetectorDropoutTimes()` now returns true if the values are set.
+- Fixed trigger levels after a weak signal and initialization of the low pass filter for dropout counts of 0.
+- Fixed compile error for `ADC_PRESCALE_VALUE_IS_NOT_CONSTANT` and improved accuracy for ADC prescaler 4 and 8.
+- `PRINT_INPUT_SIGNAL_TO_PLOTTER` now stores 512 instead of 1024 samples and therefore fits into the RAM of an ATmega328P.
+- Pin numbers like A1 are now accepted as ADC channel for ATmega2560 and ATTinyCore.
+- SimpleFrequencyDetector example no longer supports ATtinies.
+- WhistleSwitch example: Fixed advanced programming, signaling of average level and blocking of the button interrupt while toggling the relay.
+
 ### Version 2.0.2
 - Bug fix for overflow at `FREQUENCY_RANGE_HIGH`.
 
 ### Version 2.0.1
 - Updated SimpleFrequencyDetector example.
-- Renamed `printSignalValuesForArduinoPlotter()` to  `printInputSignalValuesForArduinoPlotter()`,
+- Renamed `printSignalValuesForArduinoPlotter()` to `printInputSignalValuesForArduinoPlotter()`,
      `printLegendForArduinoPlotter()` to `printResultLegendForArduinoPlotter()`
      and `printDataForArduinoPlotter()` to `printResultDataForArduinoPlotter()`.
 
 ### Version 2.0.0
 - Added plotter output of input signal.
 - Renamed `doPlausi()` to `doEqualDistributionPlausi()`.
-- Changed [error values](src/FrequencyDetector.h#L170) and computation.
+- Changed [error values](https://github.com/ArminJo/Arduino-FrequencyDetector/blob/master/src/FrequencyDetector.h#L179) and computation.
 - Added documentation.
-- Added [`MEASURE_READ_SIGNAL_TIMING`](src/FrequencyDetector.h#L64) capability.
-- Refactored [WhistleSwitch example](examples/WhistleSwitch) and adapted to [`EasyButtonAtInt01`](https://github.com/ArminJo/EasyButtonAtInt01) library.
+- Added [`MEASURE_READ_SIGNAL_TIMING`](https://github.com/ArminJo/Arduino-FrequencyDetector/blob/master/src/FrequencyDetector.hpp#L55) capability.
+- Refactored [WhistleSwitch example](https://github.com/ArminJo/Arduino-FrequencyDetector/tree/master/examples/WhistleSwitch) and adapted to [`EasyButtonAtInt01`](https://github.com/ArminJo/EasyButtonAtInt01) library.
 - Removed blocking wait for ATmega32U4 Serial in examples.
 
 ### Version 1.1.1
 - Moved libraries for WhistleSwitch example.
 
 ### Version 1.1.0
-- Corrected formula for compensating millis().
-- New field PeriodOfOneReadingMillis.
+- Corrected formula for compensating `millis()`.
+- New field `PeriodOfOneReadSignalMillis`.
 - Now accept dropout values in milliseconds.
 - New functions `printResultLegendForArduinoPlotter()` and `printResultDataForArduinoPlotter()`.
+
+<br/>
 
 # CI
 The library examples are tested with GitHub Actions for the following boards:
 
 - arduino:avr:uno
-- digistump:avr:digispark-tiny1
-- ATTinyCore:avr:attinyx5:chip=85,clock=1internal
+- ATTinyCore:avr:attinyx5:chip=85,clock=1internal (only WhistleSwitch)

@@ -1,6 +1,6 @@
 {
   "name": "FrequencyDetector",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "keywords": "frequency, pitch, meter, Hz, detector",
   "description": "Measure the main frequency of analog captured signal connected to an Arduino and check for noise and mute.",
   "homepage": "https://github.com/ArminJo/Arduino-FrequencyDetector",
@@ -18,5 +18,5 @@
   "platforms": ["atmelavr"],
   "headers": "FrequencyDetector.hpp",
   "examples": "examples/*/*.ino",
-  "export": {"exclude": [".github", "pictures"]}
+  "export": {"exclude": [".github", "extras", "media"]}
 }

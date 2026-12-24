@@ -1,7 +1,7 @@
 /**
  * FrequencyDetector.hpp
  *
- * Analyzes a microphone signal and outputs the detected frequency. It simply counts zero crossings and do not use FFT.
+ * Analyzes a microphone signal and outputs the detected frequency. It simply counts zero crossings and does not use FFT.
  * The ADC sample data is NOT stored in RAM, only the period lengths are stored in the PeriodLength[] array,
  * which is a byte array and has the size of NUMBER_OF_SAMPLES_USED_FOR_FREQUENCY_DETECTION / 8.
  *
@@ -11,8 +11,7 @@
  *
  * By enabling PRINT_INPUT_SIGNAL_TO_PLOTTER it can be used as simple oscilloscope.
  *
- *  Copyright (C) 2014-2025  Armin Joachimsmeyer
- *  Email: armin.joachimsmeyer@gmail.com
+ *  Copyright (C) 2014-2026  Armin Joachimsmeyer
  *
  *  This file is part of Arduino-FrequencyDetector https://github.com/ArminJo/Arduino-FrequencyDetector.
  *
@@ -27,14 +26,13 @@
  *  See the GNU General Public License for more details.
  *
  *  You should have received a copy of the GNU General Public License
- *  along with this program. If not, see <http://www.gnu.org/licenses/gpl.html>.
+ *  along with this program. If not, see <https://www.gnu.org/licenses/gpl-3.0.html>.
  *
  *  FEATURES;
  *  readSignal() is the ADC read routine, which reads 1024/512 samples and computes frequency of signal.
  *
- *  doEqualDistributionPlausi() checks if the signal is not noisy and valid. It uses the following plausibility rules:
- *      1. A trigger must be detected in first and last 1/8 of samples
- *      2. Only 1/8 of the samples are allowed to be greater than 1.5 or less than 0.75 of the average period
+ *  doEqualDistributionPlausi() checks if the signal is not noisy and valid. It uses the following plausibility rule:
+ *      Only 1/8 of the periods are allowed to be greater than 1.5 or less than 0.75 of the average period
  *
  *  computeDirectAndFilteredMatch() wait for n matches within a given frequency range (FrequencyMatchLow - FrequencyMatchHigh)
  *  and also low pass filters the result for smooth transitions between the 3 match states (lower, match, greater)
@@ -53,7 +51,7 @@
 //#define INFO
 #include "DebugLevel.h" // to propagate debug levels
 
-// For external measurement of code timing.
+// For external measurement of code timing. Only for development and requires the external library digitalWriteFast.
 //#define MEASURE_READ_SIGNAL_TIMING
 #if defined(MEASURE_READ_SIGNAL_TIMING)
 #include "digitalWriteFast.h"
@@ -67,14 +65,6 @@
 #  endif
 #endif
 
-// definitions from <wiring_private.h>
-#if !defined(cbi)
-#define cbi(sfr, bit) (_SFR_BYTE(sfr) &= ~_BV(bit))
-#endif
-#if !defined(sbi)
-#define sbi(sfr, bit) (_SFR_BYTE(sfr) |= _BV(bit))
-#endif
-
 #if !defined(STR)
 #define STR_HELPER(x) #x
 #define STR(x) STR_HELPER(x)
@@ -83,41 +73,32 @@
 #include "MillisUtils.h" // for timer0_millis
 
 //
-#define maximumAllowableCountOf(aPeriodCountTotal) (aPeriodCountTotal / 8)
+#define maximumAllowableCountOf(aPeriodCountTotal) ((aPeriodCountTotal) / 8)
 
 FrequencyDetectorControlStruct FrequencyDetectorControl;
 
 const char *ErrorStrings[] = { ErrorString_0, ErrorString_1, ErrorString_2, ErrorString_3, ErrorString_4 };
 
-// Union to speed up the combination of low and high bytes to a word
-// it is not optimal since the compiler still generates 2 unnecessary moves
-// but using  -- value = (high << 8) | low -- gives 5 unnecessary instructions
-union Myword {
-    struct {
-        uint8_t LowByte;
-        uint8_t HighByte;
-    } byte;
-    uint16_t UWord;
-    int16_t Word;
-    uint8_t *BytePointer;
-};
-
 /****************************************************************
  * Code starts here
  ***************************************************************/
 /*
- * aADCChannel can be 0 to 7 or A0 to A7
+ * aADCChannel can be 0 to 7 or PIN_A0 to PIN_A7, or A0 to A3 for ATTinyCore
  * aADCReference can be DEFAULT (VCC) or INTERNAL (1.1 volt) !! use the definitions
- * aADCPrescalerValue can be one of PRESCALE4, PRESCALE8, PRESCALE32, PRESCALE64 or PRESCALE128
- * aFrequencyOfOneSampleTimes100 depends on value of aADCPrescalerValue
+ * aADCPrescalerValue can be one of ADC_PRESCALE4, ADC_PRESCALE8, ADC_PRESCALE16, ADC_PRESCALE32, ADC_PRESCALE64 or ADC_PRESCALE128
+ * aRawVoltageMinDelta is the minimum (peak to peak) signal strength, below we get SIGNAL_STRENGTH_LOW
  */
 void setFrequencyDetectorReadingValues(uint8_t aADCChannel, const uint8_t aADCReference, uint8_t aADCPrescalerValue,
         uint16_t aRawVoltageMinDelta) {
 
     // Setup ADC, setMUX + Reference
-    if (aADCChannel >= 14) {
-        aADCChannel -= 14; // allow for channel or pin numbers
+#if defined(PIN_A0)
+    if (aADCChannel >= PIN_A0) {
+        aADCChannel -= PIN_A0; // allow for channel or pin numbers
     }
+#else
+    aADCChannel &= 0x0F; // ATTinyCore has no PIN_A0 and defines A1 as (0x80 | 1). Keep only the MUX bits.
+#endif
 
 #if defined(__AVR_ATtiny25__) || defined(__AVR_ATtiny45__) || defined(__AVR_ATtiny85__)
     ADMUX = (aADCReference << REFS2) | aADCChannel;
@@ -138,9 +119,9 @@ void setFrequencyDetectorReadingPrescaleValue(uint8_t aADCPrescalerValue) {
     //Formula is F_CPU / (PrescaleFactor * 13)
     FrequencyDetectorControl.PeriodOfOneSampleMicros = ((1 << aADCPrescalerValue) * 13) / (F_CPU / 1000000L);
     FrequencyDetectorControl.PeriodOfOneReadSignalMillis = ((FrequencyDetectorControl.PeriodOfOneSampleMicros
-            * (uint32_t) NUMBER_OF_SAMPLES_USED_FOR_FREQUENCY_DETECTION) + (CLOCKS_FOR_READ_SIGNAL_NO_LOOP / (F_CPU / 1000000)))
-            / 1000;
-    FrequencyDetectorControl.FrequencyEquivalentOfOneSample = 1000000L / FrequencyDetectorControl.PeriodOfOneSampleMicros;
+                    * (uint32_t) NUMBER_OF_SAMPLES_USED_FOR_FREQUENCY_DETECTION) + (CLOCKS_FOR_READ_SIGNAL_NO_LOOP / (F_CPU / 1000000)))
+    / 1000;
+    FrequencyDetectorControl.FrequencyEquivalentOfOneSample = F_CPU / (13UL << aADCPrescalerValue);
 
 #  if defined(INFO)
     Serial.print(F("SamplePeriod="));
@@ -154,7 +135,7 @@ void setFrequencyDetectorReadingPrescaleValue(uint8_t aADCPrescalerValue) {
     Serial.print(
             F(
                     "SamplePeriod=" STR(MICROS_PER_SAMPLE) "us, samples per detection=" STR(NUMBER_OF_SAMPLES_USED_FOR_FREQUENCY_DETECTION) ", SampleDuration="));
-    Serial.print(MICROS_PER_SAMPLE * NUMBER_OF_SAMPLES_USED_FOR_FREQUENCY_DETECTION);
+    Serial.print(MICROS_PER_BUFFER_READING);
     Serial.println(F("us"));
 #  endif
 #endif
@@ -178,7 +159,7 @@ void setFrequencyDetectorDropoutCounts(uint8_t aMinMatchNODropoutCount, uint8_t 
  * @return true if values set, false if PeriodOfOneReadSignalMillis == 0
  */
 bool setFrequencyDetectorDropoutTimes(uint16_t aMinMatchNODropoutMillis, uint16_t aMaxMatchDropoutMillis) {
-    bool tRetval = false;
+    bool tRetval = true;
 #if defined(ADC_PRESCALE_VALUE_IS_NOT_CONSTANT)
     if (FrequencyDetectorControl.PeriodOfOneReadSignalMillis != 0) {
         FrequencyDetectorControl.MinMatchNODropoutCount = aMinMatchNODropoutMillis
@@ -188,21 +169,18 @@ bool setFrequencyDetectorDropoutTimes(uint16_t aMinMatchNODropoutMillis, uint16_
         FrequencyDetectorControl.MatchDropoutCount = FrequencyDetectorControl.MinMatchNODropoutCount
                 + FrequencyDetectorControl.MaxMatchDropoutCount;
 
-        tRetval = true;
     } else {
-#if defined(INFO)
+        tRetval = false;
+#  if defined(INFO)
         Serial.println(F("Error. Values not set! Must call setFrequencyDetectorReadingPrescaleValue() before!"));
-#endif
+#  endif
     }
 
 #else
     FrequencyDetectorControl.MinMatchNODropoutCount = aMinMatchNODropoutMillis
-            / (((MICROS_PER_SAMPLE * NUMBER_OF_SAMPLES_USED_FOR_FREQUENCY_DETECTION)
-                    + (CLOCKS_FOR_READ_SIGNAL_NO_LOOP / (F_CPU / 1000000))) / 1000);
-
+            / (((MICROS_PER_BUFFER_READING) + (CLOCKS_FOR_READ_SIGNAL_NO_LOOP / (F_CPU / 1000000))) / 1000);
     FrequencyDetectorControl.MaxMatchDropoutCount = aMaxMatchDropoutMillis
-            / (((MICROS_PER_SAMPLE * NUMBER_OF_SAMPLES_USED_FOR_FREQUENCY_DETECTION)
-                    + (CLOCKS_FOR_READ_SIGNAL_NO_LOOP / (F_CPU / 1000000))) / 1000);
+            / (((MICROS_PER_BUFFER_READING) + (CLOCKS_FOR_READ_SIGNAL_NO_LOOP / (F_CPU / 1000000))) / 1000);
     // set initial to maximum dropouts
     FrequencyDetectorControl.MatchDropoutCount = FrequencyDetectorControl.MinMatchNODropoutCount
             + FrequencyDetectorControl.MaxMatchDropoutCount;
@@ -234,7 +212,7 @@ void setFrequencyDetectorControlDefaults() {
 
 /*
  * Set channel, reference, sample rate and threshold for low signal detection.
- * Set reference to 5 volt for AC coupled signal.
+ * Set reference to 5 volt for DC coupled signal.
  */
 void setFrequencyDetectorReadingDefaults() {
     // for DC coupled signal
@@ -248,17 +226,20 @@ uint16_t sReadValueBuffer[SIGNAL_PLOTTER_BUFFER_SIZE];
 #endif
 /*
  * ADC read routine reads NUMBER_OF_SAMPLES_USED_FOR_FREQUENCY_DETECTION (1024/512) samples and computes:
- * - FrequencyDetectorControl.FrequencyRaw - Frequency of signal
- * or error value SIGNAL_STRENGTH_LOW if signal is too weak
+ * - FrequencyDetectorControl.FrequencyRaw - Frequency of signal or error value:
+ * - SIGNAL_NO_TRIGGER
+ * - SIGNAL_STRENGTH_LOW if signal is too weak
+ * - SIGNAL_FREQUENCY_TOO_LOW
+ * - SIGNAL_FREQUENCY_TOO_HIGH
  *
- * The values are NOT stored, only the trigger are detected and the
+ * The ADC values are NOT stored, only the rising slope trigger with hysteresis are detected and the
  * FrequencyDetectorControl.PeriodLength array is filled.
  *
- * Sets the next trigger levels for hysteresis of 1/8 peak to peak value:
+ * It sets the next trigger levels for hysteresis of 1/8 peak to peak value:
  * - FrequencyDetectorControl.TriggerLevelLower - for next reading
  * - FrequencyDetectorControl.TriggerLevelUpper - for next reading
  *
- * Sets values for plausibility check:
+ * It also sets values for plausibility check:
  * - FrequencyDetectorControl.PeriodLength[]
  * - FrequencyDetectorControl.PeriodCount
  * - FrequencyDetectorControl.TriggerFirstPosition
@@ -269,12 +250,11 @@ uint16_t sReadValueBuffer[SIGNAL_PLOTTER_BUFFER_SIZE];
  * The alternative of using disable interrupt is getting wrong results!!!
  * The value of millis() is adjusted manually after reading.
  *
- * MICROS_PER_BUFFER_READING + 625 clocks for each call of readSignal()
+ * Timing: The function readSignal() needs MICROS_PER_BUFFER_READING + 625 clocks for each call.
  *
- * @return the frequency as detected during the reading
+ * @return the frequency as detected during the reading or error codes (see above)
  */
 uint16_t readSignal() {
-    Myword tUValue;
 
     disableMillisInterrupt(); // disable Timer0 (millis()) overflow interrupt
 
@@ -313,13 +293,12 @@ uint16_t readSignal() {
         digitalWriteFast(READ_SIGNAL_TIMING_OUTPUT_PIN, LOW);
 #endif
         // Get value
-        tUValue.byte.LowByte = ADCL;
-        tUValue.byte.HighByte = ADCH;
+        uint16_t tUValue = ADCW;
         ADCSRA |= (1 << ADIF); // clear bit to recognize next conversion has finished with "loop_until_bit_is_set(ADCSRA, ADIF)".
 
 #if defined(PRINT_INPUT_SIGNAL_TO_PLOTTER)
         if (i < SIGNAL_PLOTTER_BUFFER_SIZE) {
-            sReadValueBuffer[i] = tUValue.UWord;
+            sReadValueBuffer[i] = tUValue;
         }
 #endif
 
@@ -328,47 +307,47 @@ uint16_t readSignal() {
          */
         if (tTriggerSearchStart) {
             // rising slope - wait for value below 1. threshold
-            if (tUValue.UWord < tTriggerLevelLower) {
+            if (tUValue < tTriggerLevelLower) {
                 tTriggerSearchStart = false;
             }
         } else {
             // rising slope - wait for value to rise above 2. threshold
-            if (tUValue.UWord > tTriggerLevel) {
+            if (tUValue > tTriggerLevel) {
                 /*
                  * Trigger found but skip first (incomplete period)
                  */
                 if (tSignalFirstTriggerFound) {
-                    if (tPeriodCount >= SIZE_OF_PERIOD_LENGTH_ARRAY_FOR_PLAUSI - 1) {
-                        // Frequency too high
-                        FrequencyDetectorControl.FrequencyRaw = SIGNAL_FREQUENCY_TOO_HIGH;
-                    } else {
-                        FrequencyDetectorControl.PeriodLength[tPeriodCount] = i - tPeriodCountPosition;
+                    if (tPeriodCount < SIZE_OF_PERIOD_LENGTH_ARRAY_FOR_PLAUSI) {
+                        uint16_t tPeriodLength = i - tPeriodCountPosition;
+                        FrequencyDetectorControl.PeriodLength[tPeriodCount] =
+                                (tPeriodLength > UINT8_MAX) ? UINT8_MAX : tPeriodLength;
+                        tPeriodCount++; // stops at array size, which is reported as SIGNAL_FREQUENCY_TOO_HIGH
                     }
-                    tPeriodCount++; // we can have a roll over if buffer > 512 and extreme high frequency
-                    tPeriodCountPosition = i;
                 } else {
                     // skip first (incomplete period)
                     FrequencyDetectorControl.TriggerFirstPosition = i;
-                    tPeriodCountPosition = i;
                 }
+                tPeriodCountPosition = i; // start of next period
                 tSignalFirstTriggerFound = true;
                 tTriggerSearchStart = true;
             }
         }
 
         // Get average for external statistics
-        tSumOfSampleValues += tUValue.UWord;
+        tSumOfSampleValues += tUValue;
 
         // get max and min for automatic triggering
-        if (tUValue.UWord > tValueMax) {
-            tValueMax = tUValue.UWord;
-        } else if (tUValue.UWord < tValueMin) {
-            tValueMin = tUValue.UWord;
+        if (tUValue > tValueMax) {
+            tValueMax = tUValue;
+        }
+        if (tUValue < tValueMin) {
+            tValueMin = tUValue;
         }
     }
 
     /*
      * Enable millis timer (0|1) overflow interrupt and compensate for disabled timer, if still disabled.
+     * Simple version which does not check remainders and may introduce a 1.5 % error, but better than doing nothing ;-).
      */
     enableMillisInterrupt(MICROS_PER_BUFFER_READING / 1000);
 
@@ -388,16 +367,20 @@ uint16_t readSignal() {
      * check for signal strength
      */
     if (tDelta < FrequencyDetectorControl.RawVoltageMinDelta) {
-        // don't compute new TriggerHysteresis value because signal is too low!!!!
+        // Signal is too low to compute hysteresis from tDelta, so use the value for the minimum delta
         FrequencyDetectorControl.FrequencyRaw = SIGNAL_STRENGTH_LOW;
-    } else {
+        uint16_t tHysteresis = FrequencyDetectorControl.RawVoltageMinDelta / 8;
+        FrequencyDetectorControl.TriggerLevelLower = (tTriggerValue > tHysteresis) ? tTriggerValue - tHysteresis : 0;
 
+    } else {
         // set hysteresis
         uint8_t TriggerHysteresis = tDelta / 8;
         FrequencyDetectorControl.TriggerLevelLower = tTriggerValue - TriggerHysteresis;
 
         if (tPeriodCount == 0) {
             FrequencyDetectorControl.FrequencyRaw = SIGNAL_NO_TRIGGER;
+        } else if (tPeriodCount >= SIZE_OF_PERIOD_LENGTH_ARRAY_FOR_PLAUSI) {
+            FrequencyDetectorControl.FrequencyRaw = SIGNAL_FREQUENCY_TOO_HIGH;
         } else if (tPeriodCount < MINIMUM_NUMBER_OF_TRIGGER_PER_BUFFER) {
             FrequencyDetectorControl.FrequencyRaw = SIGNAL_FREQUENCY_TOO_LOW; // Frequency too high is checked above
         } else {
@@ -432,9 +415,8 @@ uint16_t readSignal() {
 }
 
 /** Overwrite FrequencyDetectorControl.FrequencyRaw with SIGNAL_DISTRIBUTION_PLAUSI_FAILED 3, if plausibility check fails.
- * Used plausibility rules are:
- * 1. A trigger must be detected in first and last 1/8 of samples
- * 2. Only 1/8 of the samples are allowed to be greater than 1.5 or less than 0.75 of the average period
+ * Used plausibility rule is:
+ * Only 1/8 of the periods are allowed to be greater than 1.5 or less than 0.75 of the average period
  * @return the (changed) FrequencyDetectorControl.FrequencyRaw
  */
 uint16_t doEqualDistributionPlausi() {
@@ -476,7 +458,7 @@ uint16_t doEqualDistributionPlausi() {
 }
 
 /**
- * simple low-pass filter over 15 values
+ * simple low-pass filter over 16 values
  */
 uint16_t LowPassFilterWith16Values(int16_t aFilteredValue, int16_t aValue) {
     return (aFilteredValue + (((aValue - aFilteredValue) + (1 << 3)) >> 4)); // (tValue+8)/16 (+8 to avoid rounding errors)
@@ -484,9 +466,9 @@ uint16_t LowPassFilterWith16Values(int16_t aFilteredValue, int16_t aValue) {
 
 /**
  * handles dropouts / no signal
- * dropout count is between 0 and MaxMatchDropoutCount and on latter the match will be reset.
- * determine direct match state - FrequencyDetectorControl.FrequencyMatch
- * computes low-pass filtered match state FrequencyMatchFiltered and frequency FrequencyMatchFiltered
+ * dropout count is between 0 and (MaxMatchDropoutCount + MinMatchNODropoutCount). If it exceeds MaxMatchDropoutCount, the match will be reset.
+ * determine direct match state - FrequencyDetectorControl.FrequencyMatchDirect
+ * computes low-pass filtered match state FrequencyMatchFiltered and frequency FrequencyFiltered
  */
 void computeDirectAndFilteredMatch(uint16_t aFrequency) {
 
@@ -539,11 +521,12 @@ void computeDirectAndFilteredMatch(uint16_t aFrequency) {
         /*
          * Low pass filter for smooth transitions between the 3 match states (lower, match, higher)
          */
-        if (FrequencyDetectorControl.MatchDropoutCount == FrequencyDetectorControl.MaxMatchDropoutCount) {
+        if (FrequencyDetectorControl.MatchDropoutCount <= FrequencyDetectorControl.MaxMatchDropoutCount
+                && FrequencyDetectorControl.FrequencyMatchFiltered == FREQUENCY_MATCH_INVALID) {
             // init filter at first time when signal is valid
             FrequencyDetectorControl.MatchLowPassFiltered = tNewFilterValue;
             FrequencyDetectorControl.FrequencyFiltered = aFrequency;
-        } else if (FrequencyDetectorControl.MatchDropoutCount < FrequencyDetectorControl.MaxMatchDropoutCount) {
+        } else if (FrequencyDetectorControl.MatchDropoutCount <= FrequencyDetectorControl.MaxMatchDropoutCount) {
             /*
              * Low pass filter the frequency and the match
              */
@@ -571,23 +554,35 @@ void computeDirectAndFilteredMatch(uint16_t aFrequency) {
     }
 }
 
-void printPeriodLengthArray(Print *aSerial) {
+void printFrequency(Print *aSerial) {
     /*
      * Print frequency or error code
      */
     if (FrequencyDetectorControl.FrequencyRaw > SIGNAL_MAX_ERROR_CODE) {
         aSerial->print(F("Frequency="));
         aSerial->print(FrequencyDetectorControl.FrequencyRaw);
+        aSerial->print(F("Hz"));
     } else {
         aSerial->print(reinterpret_cast<const __FlashStringHelper*>(ErrorStrings[FrequencyDetectorControl.FrequencyRaw]));
     }
+    aSerial->print(F(" Filtered="));
+    aSerial->print(FrequencyDetectorControl.FrequencyFiltered);
+    aSerial->println(F("Hz"));
+
+}
+
+void printPeriodLengthArray(Print *aSerial) {
+
+    printFrequency(aSerial); //Print frequency or error code
 
     /*
      * Print array size and content
      */
     aSerial->print(F(" PeriodLengthArray: size="));
     aSerial->print(FrequencyDetectorControl.PeriodCount);
-    aSerial->print(F(" of " STR(SIZE_OF_PERIOD_LENGTH_ARRAY_FOR_PLAUSI) " content="));
+    aSerial->print(F(" of "));
+    aSerial->print(SIZE_OF_PERIOD_LENGTH_ARRAY_FOR_PLAUSI);
+    aSerial->print(F(" content="));
 
     for (uint_fast8_t i = 0; i < FrequencyDetectorControl.PeriodCount; ++i) {
         aSerial->print(FrequencyDetectorControl.PeriodLength[i]);
@@ -647,9 +642,9 @@ void printLegendForArduinoPlotter(Print *aSerial) {
     printResultLegendForArduinoPlotter(aSerial);
 }
 void printResultLegendForArduinoPlotter(Print *aSerial) {
-    aSerial->println(
-            F(
-                    "FrequencyMatchDirect*95 MatchDropoutCount*13  MatchLowPassFiltered*2 FrequencyMatchFiltered*100 FrequencyRaw FrequencyFiltered"));
+    aSerial->print(F("FrequencyMatchDirect*95 MatchDropoutCount*"));
+    aSerial->print(97 / MAX_DROPOUT_COUNT_BEFORE_NO_FILTERED_MATCH_DEFAULT);
+    aSerial->println(F(" MatchLowPassFiltered*2 FrequencyMatchFiltered*100 FrequencyRaw FrequencyFiltered"));
 }
 
 void printDataForArduinoPlotter(Print *aSerial) {
@@ -680,6 +675,8 @@ void printResultDataForArduinoPlotter(Print *aSerial) {
     if (FrequencyDetectorControl.MatchDropoutCount
             == FrequencyDetectorControl.MaxMatchDropoutCount + FrequencyDetectorControl.MinMatchNODropoutCount) {
         sConsecutiveErrorCount++;
+    } else {
+        sConsecutiveErrorCount = 0;
     }
     aSerial->print(' ');
 

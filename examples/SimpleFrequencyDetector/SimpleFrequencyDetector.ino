@@ -5,8 +5,7 @@
  * If frequency is in the range of 1400 to 1700 Hz, the Arduino built in LED will light up.
  *
  *
- *  Copyright (C) 2014-2025  Armin Joachimsmeyer
- *  Email: armin.joachimsmeyer@gmail.com
+ *  Copyright (C) 2014-2026  Armin Joachimsmeyer
  *
  *  This file is part of Arduino-FrequencyDetector https://github.com/ArminJo/Arduino-FrequencyDetector.
  *
@@ -21,7 +20,7 @@
  *  See the GNU General Public License for more details.
  *
  *  You should have received a copy of the GNU General Public License
- *  along with this program. If not, see <http://www.gnu.org/licenses/gpl.html>.
+ *  along with this program. If not, see <https://www.gnu.org/licenses/gpl-3.0.html>.
  *
  */
 
@@ -56,21 +55,8 @@
 #define LED_PIN_PLAUSI_DISTRIBUTION_FAILED  8
 
 //#define INFO
-#if ! defined(LED_BUILTIN) && defined(ARDUINO_AVR_DIGISPARK)
-#  if defined(DIGISTUMPCORE)
-#define LED_BUILTIN PB1
-#  else
-#define LED_BUILTIN PIN_PB1
-#  endif
-#endif
 
-#if defined(__AVR_ATtiny25__) || defined(__AVR_ATtiny45__) || defined(__AVR_ATtiny85__)
-#  if defined(DIGISTUMPCORE)
-#define TX_PIN PB2 // (package pin 7 on Tiny85) - can use one of PB0 to PB4 (+PB5) here
-#  endif
-#include "ATtinySerialOut.hpp" // Available as Arduino library "ATtinySerialOut"
-#endif
-
+//#define ADC_PRESCALE_VALUE_IS_NOT_CONSTANT // Enable ADC_PRESCALE_VALUE_IS_NOT_CONSTANT if you do not use the constant PRESCALE_VALUE_DEFAULT for parameter ADCPrescalerValue in the call of setFrequencyDetectorReadingValues() or setFrequencyDetectorReadingPrescaleValue()
 //#define PRINT_INPUT_SIGNAL_TO_PLOTTER     // If enabled, store SIGNAL_PLOTTER_BUFFER_SIZE input samples for printing to Arduino Plotter
 #include "FrequencyDetector.hpp"
 
@@ -107,23 +93,24 @@ void setup() {
 #endif
 
     /*
-     * initialize default values for dropout counts for frequency detector.
-     */
-    setFrequencyDropoutDefaults();
-
-    /*
      * Set channel, reference, sample rate and threshold for low signal detection.
      * Set reference to 1.1Volt for AC coupled signal.
      * This is equivalent to an additional signal amplification of around 4.
      */
     setFrequencyDetectorReadingValues(ADC_CHANNEL_DEFAULT, INTERNAL, PRESCALE_VALUE_DEFAULT, RAW_VOLTAGE_MIN_DELTA_DEFAULT);
 
+    /*
+     * Initialize default values for dropout counts for frequency detector.
+     * Must be after setFrequencyDetectorReadingValues() if ADC_PRESCALE_VALUE_IS_NOT_CONSTANT is enabled
+     */
+    setFrequencyDropoutDefaults();
+
     // set my Frequency range
     setFrequencyDetectorMatchValues(1400, 1700);
 #if !defined(PRINT_INPUT_SIGNAL_TO_PLOTTER)
     printFrequencyMatchValues(&Serial);
 #endif
-#if defined(INFO)
+#if !defined(PRINT_INPUT_SIGNAL_TO_PLOTTER) && defined(INFO)
     // do not use printCurrentAvailableStackSize(&Serial) because we may use the ATtinySerialOut as Serial
     Serial.print(F("Currently available Stack[bytes]="));
     Serial.println(getCurrentAvailableStackSize());
@@ -134,8 +121,8 @@ void loop() {
     /*
      * Read samples and compute and output frequency and do plausi.
      */
-    uint16_t tFrequency = readSignal();
-    tFrequency = doEqualDistributionPlausi();
+    readSignal();
+    uint16_t tFrequency = doEqualDistributionPlausi();
     computeDirectAndFilteredMatch(tFrequency);
     //    printPeriodLengthArray(&Serial);
 
@@ -164,34 +151,31 @@ void loop() {
     /*
      *  Print computed values to Arduino Serial Plotter
      */
-    printDataForArduinoPlotter(&Serial);
+    printResultDataForArduinoPlotter(&Serial);
 #endif
 
 #if defined(PRINT_INPUT_SIGNAL_TO_PLOTTER)
     printInputSignalValuesForArduinoPlotter(&Serial);
 #endif
 
-    //reset match indicator led
-    digitalWrite(LED_BUILTIN, LOW);
+    // Show match on built in LED. FrequencyMatchDirect is FREQUENCY_MATCH_INVALID for signal errors
+    digitalWrite(LED_BUILTIN, FrequencyDetectorControl.FrequencyMatchDirect == FREQUENCY_MATCH);
 
+#if !defined(PRINT_RESULTS_TO_SERIAL_PLOTTER) && !defined(PRINT_INPUT_SIGNAL_TO_PLOTTER)
     if (tFrequency > SIGNAL_MAX_ERROR_CODE) {
         Serial.print(tFrequency);
         Serial.print(F("Hz "));
         /*
          * No signal errors here -> compute match
          */
-        if (FrequencyDetectorControl.FrequencyMatchDirect == FREQUENCY_MATCH) {
-            // signal match
-            digitalWrite(LED_BUILTIN, HIGH);
-        } else {
+        if (FrequencyDetectorControl.FrequencyMatchDirect != FREQUENCY_MATCH) {
             Serial.print(F("no "));
         }
         Serial.println(F("match"));
 
-#if !defined(PRINT_RESULTS_TO_SERIAL_PLOTTER) && !defined(PRINT_INPUT_SIGNAL_TO_PLOTTER)
     } else {
         // incompatible with Serial Plotter
         Serial.println(reinterpret_cast<const __FlashStringHelper*>(ErrorStrings[tFrequency]));
-#endif
     }
+#endif
 }
